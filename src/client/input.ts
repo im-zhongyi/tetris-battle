@@ -1,0 +1,121 @@
+import type { Game } from '../engine/game';
+
+export const DAS_MS = 150;
+export const ARR_MS = 28;
+
+export type MetaAction = 'pause' | 'restart' | 'mute' | 'debugGarbage' | 'confirm' | 'menu';
+
+const CODE_TO_ACTION: Record<string, string> = {
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
+  ArrowDown: 'down',
+  ArrowUp: 'cw',
+  KeyX: 'cw',
+  KeyZ: 'ccw',
+  ControlLeft: 'ccw',
+  ControlRight: 'ccw',
+  Space: 'hard',
+  KeyC: 'hold',
+  ShiftLeft: 'hold',
+  ShiftRight: 'hold',
+  Escape: 'pause',
+  KeyP: 'pause',
+  KeyR: 'restart',
+  KeyM: 'mute',
+  KeyG: 'debugGarbage',
+  Enter: 'confirm',
+  KeyQ: 'menu',
+};
+
+/** Keyboard handling with DAS/ARR for sideways movement. Actions are queued and applied in `update`. */
+export class Input {
+  private held = new Set<string>();
+  private queue: string[] = [];
+  private dir: -1 | 0 | 1 = 0;
+  private das = 0;
+  private arr = 0;
+  onMeta: (a: MetaAction) => void = () => {};
+
+  constructor(target: Window) {
+    target.addEventListener('keydown', (e) => this.down(e));
+    target.addEventListener('keyup', (e) => this.up(e));
+    target.addEventListener('blur', () => this.reset());
+  }
+
+  reset(): void {
+    this.held.clear();
+    this.queue = [];
+    this.dir = 0;
+    this.das = this.arr = 0;
+  }
+
+  /** Drop presses that have not been applied yet, keeping held keys. */
+  flush(): void {
+    this.queue.length = 0;
+  }
+
+  private down(e: KeyboardEvent): void {
+    // Let the player type in text fields (room code).
+    if (e.target instanceof HTMLInputElement && e.target.type === 'text') return;
+    const action = CODE_TO_ACTION[e.code];
+    if (!action) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    switch (action) {
+      case 'pause': case 'restart': case 'mute': case 'debugGarbage': case 'confirm': case 'menu':
+        this.onMeta(action);
+        return;
+      case 'left':
+      case 'right':
+        this.held.add(action);
+        this.dir = action === 'left' ? -1 : 1;
+        this.das = this.arr = 0;
+        this.queue.push(action);
+        return;
+      default:
+        this.held.add(action);
+        this.queue.push(action);
+    }
+  }
+
+  private up(e: KeyboardEvent): void {
+    const action = CODE_TO_ACTION[e.code];
+    if (!action) return;
+    this.held.delete(action);
+    if (action === 'left' || action === 'right') {
+      // Fall back to the other direction if it is still held; its DAS stays charged.
+      if (this.held.has('left')) { this.dir = -1; this.das = DAS_MS; }
+      else if (this.held.has('right')) { this.dir = 1; this.das = DAS_MS; }
+      else this.dir = 0;
+      this.arr = 0;
+    }
+  }
+
+  /** Apply queued presses and held-key repeats to the game. */
+  update(dt: number, game: Game): void {
+    for (const a of this.queue) {
+      switch (a) {
+        case 'left': game.move(-1); break;
+        case 'right': game.move(1); break;
+        case 'cw': game.rotate(1); break;
+        case 'ccw': game.rotate(-1); break;
+        case 'hard': game.hardDrop(); break;
+        case 'hold': game.hold(); break;
+      }
+    }
+    this.queue.length = 0;
+
+    game.softDrop = this.held.has('down');
+
+    if (this.dir !== 0) {
+      this.das += dt;
+      if (this.das >= DAS_MS) {
+        this.arr += dt;
+        while (this.arr >= ARR_MS) {
+          this.arr -= ARR_MS;
+          if (!game.move(this.dir, true)) { this.arr = 0; break; }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tetris Battle</title>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; background: #04060e; overflow: hidden; }
+      body {
+        display: grid;
+        place-items: center;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        color: #e2e8f0;
+      }
+      #stage {
+        position: relative;
+        --vw: 760;
+        --vh: 680;
+        width: min(100vw, calc(100vh * var(--vw) / var(--vh)));
+        aspect-ratio: var(--vw) / var(--vh);
+        container-type: inline-size;
+      }
+      canvas { display: block; width: 100%; height: 100%; }
+      #menu, #lobby {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2.2cqw;
+        background: radial-gradient(ellipse at center, rgba(5, 8, 24, 0.55), rgba(3, 5, 14, 0.92));
+        text-align: center;
+      }
+      #menu[hidden], #lobby[hidden], #result[hidden], #match-start[hidden], #join-form[hidden] { display: none; }
+      #join-form { display: flex; flex-direction: column; gap: 1.2cqw; width: 34cqw; }
+      input[type="text"] {
+        font: inherit;
+        font-size: 2cqw;
+        font-weight: 700;
+        text-align: center;
+        text-transform: uppercase;
+        padding: 1.1cqw;
+        border-radius: 1.2cqw;
+        border: 1px solid #3b4478;
+        background: #0f1430;
+        color: #f8fafc;
+      }
+      #status { min-height: 5cqw; max-width: 60cqw; font-size: 1.8cqw; color: #e0e7ff; }
+      button.secondary { background: #272d52; box-shadow: none; }
+      /* Rematch buttons sit over the lower part of the player's board (1192 x 700 layout). */
+      #result {
+        position: absolute;
+        left: 16%;
+        width: 22%;
+        top: 64%;
+        display: flex;
+        flex-direction: column;
+        gap: 0.8cqw;
+        text-align: center;
+      }
+      #result button { font-size: 1.4cqw; padding: 0.8cqw; }
+      #result-status { font-size: 1.1cqw; color: #cbd5e1; min-height: 1.6cqw; }
+      h1 {
+        margin: 0;
+        font-size: 8.4cqw;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        background: linear-gradient(90deg, #22d3ee, #c084fc 40%, #fb923c 75%, #fde047);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        filter: drop-shadow(0 0 1.6cqw rgba(168, 85, 247, 0.45));
+      }
+      .sub { margin: -1.2cqw 0 0; font-size: 1.7cqw; color: #a5b4fc; letter-spacing: 0.3em; }
+      .buttons { display: flex; flex-direction: column; gap: 1.2cqw; width: 34cqw; }
+      button {
+        font: inherit;
+        font-size: 2cqw;
+        font-weight: 800;
+        padding: 1.3cqw 2cqw;
+        border-radius: 1.2cqw;
+        border: 1px solid rgba(165, 180, 252, 0.4);
+        color: #f8fafc;
+        background: linear-gradient(180deg, #6366f1, #4338ca);
+        cursor: pointer;
+        box-shadow: 0 0.6cqw 1.6cqw rgba(67, 56, 202, 0.45);
+        transition: transform 0.08s, filter 0.12s;
+      }
+      button:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.12); }
+      button:active:not(:disabled) { transform: translateY(1px); }
+      button:disabled { cursor: not-allowed; background: #1e2238; color: #64748b; box-shadow: none; border-color: #2a3050; }
+      .controls {
+        display: grid;
+        grid-template-columns: auto auto;
+        gap: 0.5cqw 2.2cqw;
+        font-size: 1.45cqw;
+        color: #cbd5e1;
+        text-align: left;
+        padding: 1.4cqw 2.2cqw;
+        border-radius: 1.2cqw;
+        background: rgba(15, 20, 45, 0.7);
+        border: 1px solid rgba(148, 163, 255, 0.2);
+      }
+      kbd {
+        font: inherit;
+        font-weight: 700;
+        padding: 0.05cqw 0.7cqw;
+        border-radius: 0.5cqw;
+        background: #1e2547;
+        border: 1px solid #3b4478;
+        color: #e0e7ff;
+      }
+      .settings { display: flex; align-items: center; gap: 1.6cqw; font-size: 1.5cqw; color: #cbd5e1; }
+      .settings input[type="range"] { width: 11cqw; accent-color: #818cf8; }
+      .best { font-size: 1.5cqw; color: #94a3b8; }
+      .best b { color: #fde68a; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="game"></canvas>
+      <div id="menu">
+        <h1>TETRIS BATTLE</h1>
+        <p class="sub">SINGLE PLAYER · 1V1 BATTLE</p>
+        <div class="buttons">
+          <button id="start" type="button">Loading sounds…</button>
+          <button id="versus" type="button" disabled>1v1 Battle</button>
+        </div>
+        <div class="controls">
+          <span><kbd>←</kbd> <kbd>→</kbd> move</span>
+          <span><kbd>↓</kbd> soft drop</span>
+          <span><kbd>Space</kbd> hard drop</span>
+          <span><kbd>↑</kbd> / <kbd>X</kbd> rotate</span>
+          <span><kbd>Z</kbd> rotate back</span>
+          <span><kbd>C</kbd> / <kbd>Shift</kbd> hold</span>
+          <span><kbd>P</kbd> / <kbd>Esc</kbd> pause</span>
+          <span><kbd>R</kbd> restart</span>
+          <span><kbd>G</kbd> test garbage (single)</span>
+          <span><kbd>M</kbd> mute</span>
+        </div>
+        <div class="settings">
+          <label>Effects <input id="volume" type="range" min="0" max="100" step="5" value="70" /></label>
+          <label>Music <input id="music" type="range" min="0" max="100" step="5" value="40" /></label>
+          <label><input id="mute" type="checkbox" /> Mute</label>
+        </div>
+        <div class="settings">
+          <label><input id="hdfx" type="checkbox" checked /> Hard drop effects</label>
+          <label>
+            Soft drop speed
+            <input id="softrate" type="range" min="2" max="40" step="1" value="10" />
+            <b id="softrate-val">10</b> rows/s
+          </label>
+        </div>
+        <div class="best">Best score: <b id="best">—</b></div>
+      </div>
+      <div id="lobby" hidden>
+        <h1>1V1 BATTLE</h1>
+        <p class="sub">2 MINUTES · MOST K.O.s WINS</p>
+        <form id="join-form" autocomplete="off">
+          <input id="room" type="text" maxlength="12" placeholder="ROOM CODE (OPTIONAL)" />
+          <button type="submit">Find match</button>
+        </form>
+        <div id="status" role="status"></div>
+        <div class="buttons">
+          <button id="match-start" type="button" hidden disabled>Start</button>
+          <button id="lobby-back" class="secondary" type="button">Back</button>
+        </div>
+      </div>
+      <div id="result" hidden>
+        <div id="result-status"></div>
+        <button id="rematch" type="button">Start rematch</button>
+        <button id="result-leave" class="secondary" type="button">Leave</button>
+      </div>
+    </div>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
