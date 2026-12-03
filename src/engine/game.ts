@@ -67,7 +67,7 @@ const NORMAL_SCORE = [0, 100, 300, 500, 800];
 const TSPIN_SCORE = [400, 800, 1200, 1600];
 const MINI_SCORE = [100, 200, 400, 800];
 const PC_SCORE = [0, 800, 1200, 1800, 2000];
-const COMBO_ATTACK = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5];
+const COMBO_ATTACK = [0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5];
 
 /** Guideline-style gravity: milliseconds per row at the given level. */
 export function gravityInterval(level: number): number {

@@ -4,7 +4,7 @@
  * relays garbage and board snapshots, keeps the score, and ends the match on time.
  */
 import {
-  MATCH_COUNTDOWN_MS, MATCH_DURATION_MS, SNAPSHOT_LENGTH, roomCode,
+  MATCH_COUNTDOWN_MS, MATCH_DURATION_MS, SNAPSHOT_LENGTH, chatText, roomCode,
   NEXT_COUNT, type ClientMessage, type EndReason, type Result, type ServerMessage,
 } from '../src/engine/protocol.ts';
 
@@ -28,6 +28,8 @@ interface Player {
   ko: number;
   /** Garbage lines this player has sent. */
   sent: number;
+  /** When this player's recent chat messages were sent, for rate limiting. */
+  chatTimes: number[];
 }
 
 interface Room {
@@ -43,6 +45,9 @@ const BOARD_PATTERN = new RegExp(`^[0-8]{${SNAPSHOT_LENGTH}}$`);
 const HOLD_PATTERN = /^[IOTSZJL]?$/;
 const NEXT_PATTERN = new RegExp(`^[IOTSZJL]{0,${NEXT_COUNT}}$`);
 const MAX_ATTACK = 40;
+/** At most CHAT_BURST messages from a player in any CHAT_WINDOW_MS. */
+const CHAT_BURST = 5;
+const CHAT_WINDOW_MS = 5000;
 
 export class Lobby {
   private rooms = new Map<string, Room>();
@@ -58,7 +63,7 @@ export class Lobby {
   }
 
   connect(send: (m: ServerMessage) => void): Connection {
-    const player: Player = { send, room: null, ready: false, ko: 0, sent: 0 };
+    const player: Player = { send, room: null, ready: false, ko: 0, sent: 0, chatTimes: [] };
     return {
       receive: (message) => this.handle(player, message),
       close: () => this.leave(player),
@@ -113,10 +118,28 @@ export class Lobby {
           }
         }
         break;
+      case 'chat':
+        if (foe && typeof m.text === 'string') this.chat(p, foe, m.text);
+        break;
       case 'leave':
         this.leave(p);
         break;
     }
+  }
+
+  private chat(p: Player, foe: Player, raw: string): void {
+    const text = chatText(raw);
+    if (!text) return;
+    const now = Date.now();
+    p.chatTimes = p.chatTimes.filter((t) => now - t < CHAT_WINDOW_MS);
+    if (p.chatTimes.length >= CHAT_BURST) {
+      p.send({ t: 'chat', from: 'system', text: 'Too many messages. Wait a few seconds.' });
+      return;
+    }
+    p.chatTimes.push(now);
+    // Echoed to the sender, so each log shows only what was actually delivered.
+    p.send({ t: 'chat', from: 'you', text });
+    foe.send({ t: 'chat', from: 'opponent', text });
   }
 
   private join(p: Player, requested: string): void {
@@ -152,6 +175,8 @@ export class Lobby {
     p.room = null;
     p.ready = false;
     if (room.running) this.finish(room, 'opponentLeft');
+    // A Start pressed for the player who left must not carry over to the next opponent.
+    for (const o of room.players) o.ready = false;
     if (room.players.length === 0) this.rooms.delete(room.key);
     else this.sendLobby(room);
   }

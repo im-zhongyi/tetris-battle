@@ -1,14 +1,16 @@
 import { BUFFER, COLS, PIECE_TYPES, ROWS, VISIBLE, type PieceType } from '../engine/constants';
 import type { Game } from '../engine/game';
 import { SHAPES } from '../engine/pieces';
-import { WARNING_AT_MS } from '../engine/protocol';
+import { MATCH_DURATION_MS, WARNING_AT_MS, type BoardState } from '../engine/protocol';
 import {
-  CELL, PALETTE, VIEW_H, VIEW_H_VERSUS, VIEW_W, VIEW_W_VERSUS, buildSprites, type Sprites,
+  CELL, OPPONENT_SCALE, PALETTE, VIEW_H, VIEW_H_VERSUS, VIEW_W, VIEW_W_VERSUS, buildSprites,
+  type Sprites,
 } from './assets';
 import { POPUP_LIFE, type Effects } from './fx';
 import type { VersusMatch } from './versus';
 
-export type Phase = 'menu' | 'ready' | 'go' | 'playing' | 'paused' | 'over' | 'lobby' | 'versus';
+/** 'lobby': the 1v1 join form. 'room': on the 1v1 page, before the first round. */
+export type Phase = 'menu' | 'ready' | 'go' | 'playing' | 'paused' | 'over' | 'lobby' | 'room' | 'versus';
 
 export interface View {
   game: Game | null;
@@ -26,13 +28,19 @@ const BOARD_W = COLS * CELL;
 const BOARD_H = VISIBLE * CELL;
 const SINGLE = { boardX: 230, boardY: 40 };
 
-// 1v1: two identical sides of HOLD | garbage meter | board | NEXT, with the timer between.
+// 1v1: two sides of HOLD | garbage meter | board | NEXT, with the timer between.
 const VS_Y = 80;
 const VS_HOLD_W = 130;
 const VS_NEXT_W = 100;
 const vsSide = (x: number) => ({ holdX: x, boardX: x + 156, nextX: x + 470 });
 const MINE = vsSide(14);
-const THEIRS = vsSide(608);
+// The opponent's side is laid out like ours, then drawn scaled down from (THEIRS_X, THEIRS_Y).
+// THEIRS_Y keeps both sides' panel tops level. The chat box in index.html sits underneath.
+const THEIRS = vsSide(0);
+const THEIRS_X = 608;
+const THEIRS_Y = (VS_Y - 8) * (1 - OPPONENT_SCALE);
+/** A side with nothing on it yet. */
+const EMPTY_SIDE: BoardState = { board: '', pending: 0, ko: false, hold: '', canHold: true, next: '' };
 
 const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
 
@@ -70,7 +78,9 @@ export class Renderer {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const g = v.game;
-    if (!g || v.phase === 'menu' || v.phase === 'lobby') {
+    if (v.phase === 'room') {
+      this.drawRoom(v.now);
+    } else if (!g || v.phase === 'menu' || v.phase === 'lobby') {
       this.drawEmptyBoard(v.now);
     } else if (v.versus) {
       this.drawVersus(v, v.versus);
@@ -237,26 +247,52 @@ export class Renderer {
 
   private drawVersus(v: View, m: VersusMatch): void {
     const g = m.game;
-    const top = VS_Y - 8;
 
     // Local player.
     this.drawBoard(v);
-    this.holdPanel(MINE.holdX, top, VS_HOLD_W, 104, g.holdPiece, g.canHold);
-    this.nextPanel(MINE.nextX, top, VS_NEXT_W, g.next(5), 19, 15);
-    this.drawBattleStats(MINE.holdX, m.score.ko, m.score.sent);
-
-    // Opponent: same pieces of UI, same sizes.
-    const o = m.opponent;
-    this.holdPanel(THEIRS.holdX, top, VS_HOLD_W, 104, (o.hold || null) as PieceType | null, o.canHold);
-    this.drawBattleStats(THEIRS.holdX, m.score.opponentKo, m.score.opponentSent);
-    this.drawOpponentBoard(m, v.now);
-    this.nextPanel(THEIRS.nextX, top, VS_NEXT_W, [...o.next] as PieceType[], 19, 15);
-
+    this.sidePanels(MINE, g.holdPiece, g.canHold, g.next(5), m.score.ko, m.score.sent);
     this.heading('YOU', MINE.boardX + BOARD_W / 2);
-    this.heading('OPPONENT', THEIRS.boardX + BOARD_W / 2);
-    this.drawTimer(m, v.now);
+
+    this.drawOpponentSide(m.opponent, m.score.opponentKo, m.score.opponentSent, v.now);
+
+    const hurry = m.stage === 'playing' && m.remainingMs <= m.durationMs - WARNING_AT_MS;
+    this.drawTimer(m.remainingMs, hurry, v.now);
     this.drawPopups(v.fx, MINE.holdX + 2, VS_Y + 280, VS_HOLD_W - 2);
     this.drawVersusOverlay(m);
+  }
+
+  /** The 1v1 page while waiting to start: both sides empty. */
+  private drawRoom(now: number): void {
+    this.drawSnapshotBoard(MINE.boardX, EMPTY_SIDE, now);
+    this.sidePanels(MINE, null, true, [], 0, 0);
+    this.heading('YOU', MINE.boardX + BOARD_W / 2);
+    this.drawOpponentSide(EMPTY_SIDE, 0, 0, now);
+    this.drawTimer(MATCH_DURATION_MS, false, now);
+  }
+
+  /** HOLD, NEXT and battle stats around one board. */
+  private sidePanels(
+    side: ReturnType<typeof vsSide>, hold: PieceType | null, canHold: boolean, next: PieceType[],
+    ko: number, sent: number,
+  ): void {
+    const top = VS_Y - 8;
+    this.holdPanel(side.holdX, top, VS_HOLD_W, 104, hold, canHold);
+    this.nextPanel(side.nextX, top, VS_NEXT_W, next, 19, 15);
+    this.drawBattleStats(side.holdX, ko, sent);
+  }
+
+  /** The opponent's side: the same pieces of UI as ours, scaled down. */
+  private drawOpponentSide(o: BoardState, ko: number, sent: number, now: number): void {
+    const { ctx } = this;
+    ctx.save();
+    ctx.translate(THEIRS_X, THEIRS_Y);
+    ctx.scale(OPPONENT_SCALE, OPPONENT_SCALE);
+    this.drawSnapshotBoard(THEIRS.boardX, o, now);
+    this.sidePanels(
+      THEIRS, (o.hold || null) as PieceType | null, o.canHold, [...o.next] as PieceType[], ko, sent,
+    );
+    this.heading('OPPONENT', THEIRS.boardX + BOARD_W / 2);
+    ctx.restore();
   }
 
   private heading(text: string, x: number): void {
@@ -283,12 +319,12 @@ export class Renderer {
     stat('LINES SENT', sent, 98, '#86efac');
   }
 
-  private drawTimer(m: VersusMatch, now: number): void {
+  private drawTimer(remainingMs: number, hurry: boolean, now: number): void {
     const { ctx } = this;
-    const cx = VIEW_W_VERSUS / 2;
+    // Centred in the gap between the two sides, not on the canvas.
+    const cx = THEIRS_X - 12;
     this.panel(cx - 76, 10, 152, 54);
-    const secs = Math.ceil(m.remainingMs / 1000);
-    const hurry = m.stage === 'playing' && m.remainingMs <= m.durationMs - WARNING_AT_MS;
+    const secs = Math.ceil(remainingMs / 1000);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `900 38px ${FONT}`;
@@ -297,10 +333,9 @@ export class Renderer {
     ctx.textBaseline = 'alphabetic';
   }
 
-  private drawOpponentBoard(m: VersusMatch, now: number): void {
+  /** A 1v1 board drawn from a snapshot string (the opponent's, or an empty one). */
+  private drawSnapshotBoard(x: number, { board, pending, ko }: BoardState, now: number): void {
     const { ctx } = this;
-    const x = THEIRS.boardX;
-    const { board, pending, ko } = m.opponent;
     this.garbageMeter(x, VS_Y, pending, now);
     this.panel(x - 8, VS_Y - 8, BOARD_W + 16, BOARD_H + 16);
     ctx.fillStyle = 'rgba(4,6,18,0.86)';

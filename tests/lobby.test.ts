@@ -103,6 +103,52 @@ describe('lobby', () => {
     expect(b.last('opponent')).toMatchObject({ pending: 1, hold: 'T', canHold: false, next: 'IOSZJ' });
   });
 
+  it('forgets a Start press when that opponent leaves', () => {
+    const lobby = new Lobby();
+    const [a, b, c] = [client(lobby), client(lobby), client(lobby)];
+    a.conn.receive({ t: 'join', room: 'R' });
+    b.conn.receive({ t: 'join', room: 'R' });
+    a.conn.receive({ t: 'ready' });
+    b.conn.close();
+    expect(a.last('lobby')).toMatchObject({ players: 1, youReady: false });
+    c.conn.receive({ t: 'join', room: 'R' });
+    c.conn.receive({ t: 'ready' });
+    expect(a.last('start')).toBeUndefined();
+  });
+
+  it('delivers chat to both players in the room, as one clean line', () => {
+    const lobby = new Lobby();
+    const a = client(lobby);
+    const b = client(lobby);
+    a.conn.receive({ t: 'join', room: 'CHAT' });
+    a.conn.receive({ t: 'chat', text: 'anyone?' });
+    expect(a.last('chat')).toBeUndefined(); // nobody to hear it
+    b.conn.receive({ t: 'join', room: 'CHAT' });
+    a.conn.receive({ t: 'chat', text: '  hi\n\u202Ethere\u0007 ' });
+    expect(a.last('chat')).toEqual({ t: 'chat', from: 'you', text: 'hi there' });
+    expect(b.last('chat')).toEqual({ t: 'chat', from: 'opponent', text: 'hi there' });
+  });
+
+  it('drops empty or non-text chat and limits message length', () => {
+    const { a, b } = match();
+    a.conn.receive({ t: 'chat', text: ' \n ' });
+    a.conn.receive({ t: 'chat', text: 42 });
+    a.conn.receive({ t: 'chat' });
+    expect(b.last('chat')).toBeUndefined();
+    a.conn.receive({ t: 'chat', text: '😀'.repeat(500) });
+    expect(Array.from(b.last('chat')!.text)).toHaveLength(120);
+  });
+
+  it('rate limits chat, then allows it again', () => {
+    const { a, b } = match();
+    for (let i = 1; i <= 7; i++) a.conn.receive({ t: 'chat', text: `msg ${i}` });
+    expect(b.inbox.filter((m) => m.t === 'chat')).toHaveLength(5);
+    expect(a.last('chat')!.from).toBe('system');
+    vi.advanceTimersByTime(5000);
+    a.conn.receive({ t: 'chat', text: 'later' });
+    expect(b.last('chat')!.text).toBe('later');
+  });
+
   it('ends the round at once when a player tops out with no garbage', () => {
     const { a, b } = match();
     vi.advanceTimersByTime(3000);

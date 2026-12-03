@@ -10,10 +10,17 @@ npm run dev      # http://127.0.0.1:5173 (single player and 1v1)
 ## 1v1
 
 1. Both players open the game and choose **1v1 Battle**.
-2. Leave the room code empty for a quick match, or both type the same code.
-3. Each presses **Start**. A 3-second countdown begins once both have.
+2. Leave the room code empty for a quick match, or both type the same code, then choose
+   **Find match** to go to the 1v1 screen.
+3. **Start** becomes available once an opponent is there. Each presses it, and a 3-second
+   countdown begins once both have.
 
 To try it alone, open the game in two browser windows.
+
+**Chat** sits under the opponent's board and works once both players are in the room, before,
+during and after a round. Click the box or press **T** (or **Enter** during a round);
+**Enter** sends and **Esc** closes it. Your pieces keep falling while you type. An incoming
+message plays the countdown sound; clicking the chat or sending plays the cursor sound.
 
 - **Another computer on your network:** run `npm run host` instead, then open
   `http://<this PC's IP>:5173` there. Windows may ask to allow Node through the firewall.

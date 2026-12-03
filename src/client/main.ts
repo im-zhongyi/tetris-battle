@@ -1,5 +1,6 @@
 import { Game, type GameEvent } from '../engine/game';
 import { playEventSound } from './audioBridge';
+import { ChatBox } from './chat';
 import { Effects } from './fx';
 import { Input, type MetaAction } from './input';
 import { MusicPlayer } from './music';
@@ -29,10 +30,10 @@ const lobby = $<HTMLDivElement>('lobby');
 const joinForm = $<HTMLFormElement>('join-form');
 const roomInput = $<HTMLInputElement>('room');
 const statusEl = $<HTMLDivElement>('status');
+// Start / Leave controls on the 1v1 page, before a round and between rounds.
+const matchControls = $<HTMLDivElement>('match-controls');
+const matchStatus = $<HTMLDivElement>('match-status');
 const matchStartBtn = $<HTMLButtonElement>('match-start');
-const resultBox = $<HTMLDivElement>('result');
-const resultStatus = $<HTMLDivElement>('result-status');
-const rematchBtn = $<HTMLButtonElement>('rematch');
 
 function store(key: string, value?: string): string | null {
   try {
@@ -190,66 +191,90 @@ const socket = new MatchSocket();
 let match: VersusMatch | null = null;
 let joinedRoom = '';
 
+const chat = new ChatBox();
+chat.onSend = (text) => {
+  sound.play('cursor');
+  socket.send({ t: 'chat', text });
+};
+chat.onClick = () => {
+  sound.unlock();
+  sound.play('cursor');
+};
+chat.isRoundLive = () => match?.stage === 'countdown' || match?.stage === 'playing';
+chat.onFocus = () => input.reset();
+
 function setLayout(versus: boolean): void {
   const { width, height } = renderer.setLayout(versus);
   stage.style.setProperty('--vw', String(width));
   stage.style.setProperty('--vh', String(height));
 }
 
-/** Show the lobby overlay, either with the join form or waiting inside a room. */
-function showLobby(message: string, inRoom: boolean): void {
+/** Show the join form: before finding a match, or after a join or connection error. */
+function showLobby(message: string): void {
   phase = 'lobby';
   match = null;
   game = null;
   music.stop();
   fx.reset();
+  chat.reset();
   setLayout(false);
   menu.hidden = true;
-  resultBox.hidden = true;
+  matchControls.hidden = true;
   lobby.hidden = false;
-  joinForm.hidden = inRoom;
-  matchStartBtn.hidden = !inRoom;
-  matchStartBtn.disabled = true;
   statusEl.textContent = message;
+}
+
+/** Joined a room: go to the 1v1 page. Start stays disabled until an opponent is there. */
+function showRoom(room: string): void {
+  joinedRoom = room;
+  phase = 'room';
+  match = null;
+  game = null;
+  fx.reset();
+  chat.reset();
+  chat.show();
+  setLayout(true);
+  lobby.hidden = true;
+  matchControls.hidden = false;
+  matchControls.dataset.waiting = '';
+  matchStartBtn.textContent = 'Start';
+  matchStartBtn.disabled = true;
+  matchStatus.textContent = 'Joining…';
 }
 
 function leaveVersus(): void {
   socket.send({ t: 'leave' });
   socket.close();
   match = null;
+  chat.reset();
   setLayout(false);
   lobby.hidden = true;
-  resultBox.hidden = true;
+  matchControls.hidden = true;
   showMenu();
 }
 
 /** The Start / Start rematch button: tell the server this player is ready. */
 function pressStart(): void {
-  const button = match ? rematchBtn : matchStartBtn;
-  if (button.disabled || button.hidden) return;
-  button.disabled = true;
+  if (matchControls.hidden || matchStartBtn.disabled) return;
+  matchStartBtn.disabled = true;
   sound.play('decide');
   socket.send({ t: 'ready' });
 }
 
 function onLobby(msg: Extract<ServerMessage, { t: 'lobby' }>): void {
   const alone = msg.players < 2;
+  chat.setOpponent(!alone);
+  // The controls only matter before a round and between rounds.
+  if (match && match.stage !== 'ended') return;
+  matchStartBtn.disabled = alone || msg.youReady;
   const text = alone
-    ? 'Waiting for an opponent…'
+    ? match ? 'Waiting for a new opponent…' : 'Waiting for an opponent…'
     : msg.youReady
       ? 'Waiting for your opponent to press Start…'
       : msg.opponentReady
         ? 'Your opponent is ready. Press Start!'
-        : ' ';
-  if (match) {
-    // Between rounds the result screen stays up with the rematch button.
-    if (match.stage !== 'ended') return;
-    rematchBtn.disabled = alone || msg.youReady;
-    resultStatus.textContent = alone ? 'Waiting for a new opponent…' : text;
-  } else {
-    matchStartBtn.disabled = alone || msg.youReady;
-    statusEl.textContent = (joinedRoom ? `Room ${joinedRoom} · ` : '') + text;
-  }
+        : match ? ' ' : 'Opponent found. Press Start!';
+  matchStatus.textContent = (!match && joinedRoom ? `Room ${joinedRoom} · ` : '') + text;
 }
 
 function startMatch(msg: Extract<ServerMessage, { t: 'start' }>): void {
@@ -258,8 +283,9 @@ function startMatch(msg: Extract<ServerMessage, { t: 'start' }>): void {
   fx.reset();
   input.reset();
   lobby.hidden = true;
-  resultBox.hidden = true;
+  matchControls.hidden = true;
   (document.activeElement as HTMLElement | null)?.blur();
+  chat.show();
   setLayout(true);
   match = new VersusMatch(
     msg,
@@ -276,8 +302,7 @@ function startMatch(msg: Extract<ServerMessage, { t: 'start' }>): void {
 socket.onMessage = (msg) => {
   switch (msg.t) {
     case 'joined':
-      joinedRoom = msg.room;
-      showLobby('Joining…', true);
+      showRoom(msg.room);
       break;
     case 'lobby':
       onLobby(msg);
@@ -286,25 +311,33 @@ socket.onMessage = (msg) => {
       startMatch(msg);
       break;
     case 'error':
-      showLobby(msg.message, false);
+      showLobby(msg.message);
+      break;
+    case 'chat':
+      // Only for the other player's messages, not our own echo or server notices.
+      if (msg.from === 'opponent') sound.play('countdown');
+      chat.add(msg);
       break;
     default:
       match?.onMessage(msg);
       if (match && msg.t === 'end') {
-        resultBox.hidden = false;
-        rematchBtn.disabled = msg.reason === 'opponentLeft';
-        resultStatus.textContent = '';
+        matchControls.hidden = false;
+        delete matchControls.dataset.waiting;
+        matchStartBtn.textContent = 'Start rematch';
+        matchStartBtn.disabled = msg.reason === 'opponentLeft';
+        matchStatus.textContent = '';
       }
   }
 };
+const inVersus = () => phase === 'lobby' || phase === 'room' || phase === 'versus';
 socket.onLost = () => {
-  if (phase === 'lobby' || phase === 'versus') showLobby('Connection to the match server was lost.', false);
+  if (inVersus()) showLobby('Connection to the match server was lost.');
 };
 
 versusBtn.addEventListener('click', () => {
   sound.unlock();
   sound.play('decide');
-  showLobby('Leave the room code empty for a quick match, or share a code with a friend.', false);
+  showLobby('Leave the room code empty for a quick match, or share a code with a friend.');
 });
 joinForm.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -315,20 +348,20 @@ joinForm.addEventListener('submit', (e) => {
   statusEl.textContent = 'Connecting…';
   socket.connect().then(
     () => socket.send({ t: 'join', room }),
-    (err: Error) => showLobby(err.message, false),
+    (err: Error) => showLobby(err.message),
   );
 });
 matchStartBtn.addEventListener('click', pressStart);
-rematchBtn.addEventListener('click', pressStart);
 $('lobby-back').addEventListener('click', leaveVersus);
-$('result-leave').addEventListener('click', leaveVersus);
+$('match-leave').addEventListener('click', leaveVersus);
 
 input.onMeta = (a: MetaAction) => {
   sound.unlock();
-  if (phase === 'lobby' || phase === 'versus') {
+  if (inVersus()) {
     // No pause, restart or test garbage in a battle.
-    const between = phase === 'lobby' || match?.stage === 'ended';
+    const between = phase !== 'versus' || match?.stage === 'ended';
     if (a === 'mute') setMuted(!sound.muted);
+    else if (a === 'chat' || (a === 'confirm' && !between)) chat.focus();
     else if (a === 'confirm' && between) pressStart();
     else if (a === 'menu' && between) leaveVersus();
     return;

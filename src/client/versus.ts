@@ -1,7 +1,7 @@
 import { BUFFER, COLS, PIECE_TYPES, ROWS } from '../engine/constants';
 import { Game, type GameEvent } from '../engine/game';
 import {
-  KO_PAUSE_MS, NEXT_COUNT, SNAPSHOT_LENGTH, WARNING_AT_MS, WARNING_BEEPS,
+  KO_PAUSE_MS, NEXT_COUNT, SNAPSHOT_LENGTH, WARNING_AT_MS,
   type BoardState, type ClientMessage, type ServerMessage,
 } from '../engine/protocol';
 import { playEventSound } from './audioBridge';
@@ -46,7 +46,7 @@ export class VersusMatch {
   private readonly startedAt: number;
   private last: number;
   private countdownStep = -1;
-  private warnings = 0;
+  private warned = false;
   private lastDanger = -1e9;
   private lastStateAt = 0;
   private lastState = '';
@@ -97,9 +97,9 @@ export class VersusMatch {
 
     if (this.stage !== 'playing') return;
 
-    if (this.warnings < WARNING_BEEPS && this.elapsedMs >= WARNING_AT_MS + this.warnings * 1000) {
-      this.warnings++;
-      sound.play('countdown');
+    if (!this.warned && this.elapsedMs >= WARNING_AT_MS) {
+      this.warned = true;
+      sound.play('hurryup');
     }
     if (this.remainingMs < MUSIC_FADE_MS) music.fade = this.remainingMs / MUSIC_FADE_MS;
     if (this.remainingMs <= 0) {

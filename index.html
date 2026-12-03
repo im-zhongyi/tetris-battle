@@ -34,7 +34,7 @@
         background: radial-gradient(ellipse at center, rgba(5, 8, 24, 0.55), rgba(3, 5, 14, 0.92));
         text-align: center;
       }
-      #menu[hidden], #lobby[hidden], #result[hidden], #match-start[hidden], #join-form[hidden] { display: none; }
+      #menu[hidden], #lobby[hidden], #match-controls[hidden], #chat[hidden] { display: none; }
       #join-form { display: flex; flex-direction: column; gap: 1.2cqw; width: 34cqw; }
       input[type="text"] {
         font: inherit;
@@ -50,19 +50,60 @@
       }
       #status { min-height: 5cqw; max-width: 60cqw; font-size: 1.8cqw; color: #e0e7ff; }
       button.secondary { background: #272d52; box-shadow: none; }
-      /* Rematch buttons sit over the lower part of the player's board (1192 x 700 layout). */
-      #result {
+      /* Start / Leave sit over the player's board (1078 x 700 layout): in the middle while
+         waiting to start, lower after a round so the result stays readable. */
+      #match-controls {
         position: absolute;
-        left: 16%;
-        width: 22%;
+        left: 17.5%;
+        width: 24.4%;
         top: 64%;
         display: flex;
         flex-direction: column;
         gap: 0.8cqw;
         text-align: center;
       }
-      #result button { font-size: 1.4cqw; padding: 0.8cqw; }
-      #result-status { font-size: 1.1cqw; color: #cbd5e1; min-height: 1.6cqw; }
+      #match-controls[data-waiting] { top: 42%; }
+      #match-controls button { font-size: 1.55cqw; padding: 0.9cqw; }
+      #match-status { font-size: 1.2cqw; color: #cbd5e1; min-height: 1.8cqw; }
+      /* Under the opponent's board (right-hand side of the 1078 x 700 layout). */
+      #chat {
+        position: absolute;
+        left: 56.4%;
+        width: 42.3%;
+        top: 81.4%;
+        bottom: 1%;
+        font-size: 1.2cqw;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5cqw;
+        padding: 0.7cqw;
+        border-radius: 1.1cqw;
+        background: rgba(8, 12, 32, 0.82);
+        border: 1px solid rgba(148, 163, 255, 0.28);
+      }
+      #chat-log {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-wrap: anywhere;
+        line-height: 1.35;
+        scrollbar-width: thin;
+        scrollbar-color: #3b4478 transparent;
+      }
+      .chat-line.you b { color: #86efac; }
+      .chat-line.opponent b { color: #fca5a5; }
+      .chat-line.system { color: #94a3b8; font-style: italic; }
+      #chat input {
+        width: 100%;
+        font-size: inherit;
+        font-weight: 500;
+        text-align: left;
+        text-transform: none;
+        padding: 0.4cqw 0.8cqw;
+        border-radius: 0.7cqw;
+      }
+      #chat input:focus { outline: 2px solid #818cf8; outline-offset: 0; }
+      #chat input:disabled { color: #64748b; }
       h1 {
         margin: 0;
         font-size: 8.4cqw;
@@ -140,6 +181,7 @@
           <span><kbd>R</kbd> restart</span>
           <span><kbd>G</kbd> test garbage (single)</span>
           <span><kbd>M</kbd> mute</span>
+          <span><kbd>T</kbd> / <kbd>Enter</kbd> chat (1v1)</span>
         </div>
         <div class="settings">
           <label>Effects <input id="volume" type="range" min="0" max="100" step="5" value="70" /></label>
@@ -165,14 +207,17 @@
         </form>
         <div id="status" role="status"></div>
         <div class="buttons">
-          <button id="match-start" type="button" hidden disabled>Start</button>
           <button id="lobby-back" class="secondary" type="button">Back</button>
         </div>
       </div>
-      <div id="result" hidden>
-        <div id="result-status"></div>
-        <button id="rematch" type="button">Start rematch</button>
-        <button id="result-leave" class="secondary" type="button">Leave</button>
+      <div id="match-controls" hidden>
+        <div id="match-status" role="status"></div>
+        <button id="match-start" type="button" disabled>Start</button>
+        <button id="match-leave" class="secondary" type="button">Leave</button>
+      </div>
+      <div id="chat" hidden>
+        <div id="chat-log" role="log" aria-label="Chat messages"></div>
+        <input id="chat-input" type="text" maxlength="120" autocomplete="off" aria-label="Chat message" />
       </div>
     </div>
     <script type="module" src="/src/client/main.ts"></script>

@@ -43,11 +43,13 @@ describe('1v1 round (client)', () => {
     expect(named('go')).toEqual([3000]);
   });
 
-  it('beeps 4 times at 1:30 and stops at 2:00', () => {
+  it('plays the hurry-up warning once at 1:30 and stops at 2:00', () => {
     const { match, runTo, named } = setup();
     runTo(124_000);
     // Times are from "start", so subtract the 3 s countdown.
-    expect(named('countdown').slice(3).map((t) => t - 3000)).toEqual([90_000, 91_000, 92_000, 93_000]);
+    expect(named('hurryup').map((t) => t - 3000)).toEqual([90_000]);
+    // The countdown sound is only for the 3-2-1 before GO.
+    expect(named('countdown')).toHaveLength(3);
     expect(match.stage).toBe('timeup');
   });
 

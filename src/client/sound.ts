@@ -4,9 +4,10 @@ export const SOUND_NAMES = [
   'hold', 'holdfail', 'erase1', 'erase2', 'erase3', 'erase4',
   'tspin0', 'tspin1', 'tspin2', 'tspin3', 'linefall', 'bravo',
   'b2b_start', 'b2b_continue', 'b2b_end',
-  ...Array.from({ length: 20 }, (_, i) => `combo${i + 1}`),
+  // Typed as combo<number>: a plain string[] here would let any name through the type check.
+  ...Array.from({ length: 20 }, (_, i) => `combo${i + 1}` as `combo${number}`),
   'garbage', 'ready', 'go', 'countdown', 'gameover', 'died', 'danger', 'pause',
-  'levelup', 'decide', 'cursor', 'change', 'matchend', 'excellent',
+  'levelup', 'decide', 'cursor', 'change', 'matchend', 'excellent', 'hurryup',
 ] as const;
 
 export type SoundName = (typeof SOUND_NAMES)[number];

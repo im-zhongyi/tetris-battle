@@ -3,7 +3,7 @@ import type { Game } from '../engine/game';
 export const DAS_MS = 150;
 export const ARR_MS = 28;
 
-export type MetaAction = 'pause' | 'restart' | 'mute' | 'debugGarbage' | 'confirm' | 'menu';
+export type MetaAction = 'pause' | 'restart' | 'mute' | 'debugGarbage' | 'confirm' | 'menu' | 'chat';
 
 const CODE_TO_ACTION: Record<string, string> = {
   ArrowLeft: 'left',
@@ -25,6 +25,7 @@ const CODE_TO_ACTION: Record<string, string> = {
   KeyG: 'debugGarbage',
   Enter: 'confirm',
   KeyQ: 'menu',
+  KeyT: 'chat',
 };
 
 /** Keyboard handling with DAS/ARR for sideways movement. Actions are queued and applied in `update`. */
@@ -55,14 +56,14 @@ export class Input {
   }
 
   private down(e: KeyboardEvent): void {
-    // Let the player type in text fields (room code).
+    // Let the player type in text fields (room code, chat).
     if (e.target instanceof HTMLInputElement && e.target.type === 'text') return;
     const action = CODE_TO_ACTION[e.code];
     if (!action) return;
     e.preventDefault();
     if (e.repeat) return;
     switch (action) {
-      case 'pause': case 'restart': case 'mute': case 'debugGarbage': case 'confirm': case 'menu':
+      case 'pause': case 'restart': case 'mute': case 'debugGarbage': case 'confirm': case 'menu': case 'chat':
         this.onMeta(action);
         return;
       case 'left':

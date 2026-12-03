@@ -3,8 +3,9 @@ import { PIECE_TYPES, type PieceType } from '../engine/constants';
 
 /** Logical canvas size. The canvas is scaled by devicePixelRatio for crisp rendering. */
 export const VIEW_W = 760;
-/** 1v1 canvas: two equal-size sides next to each other. */
-export const VIEW_W_VERSUS = 1192;
+/** 1v1 canvas: your side at full size, the opponent's at OPPONENT_SCALE, chat under it. */
+export const VIEW_W_VERSUS = 1078;
+export const OPPONENT_SCALE = 0.8;
 export const VIEW_H_VERSUS = 700;
 export const VIEW_H = 680;
 export const CELL = 30;

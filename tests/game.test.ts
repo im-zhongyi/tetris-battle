@@ -143,7 +143,7 @@ describe('line clears', () => {
     c = lastClear(events);
     expect(c.b2b).toBe('continue');
     expect(c.combo).toBe(1);
-    expect(c.attack).toBe(5 + 0); // 4 + 1 b2b + combo(1) = 0
+    expect(c.attack).toBe(6); // 4 + 1 b2b + 1 for a 1 combo
   });
 
   it('builds a combo across consecutive clears and breaks it', () => {
@@ -243,6 +243,12 @@ describe('attack table', () => {
     expect(attackFor(4, 'none', false, 0, false)).toBe(4);
     expect(attackFor(2, 'full', false, 0, false)).toBe(4);
     expect(attackFor(3, 'full', true, 0, false)).toBe(7);
+  });
+
+  it('adds combo lines from the first combo', () => {
+    // A double sends 1 on its own; the rest is the combo bonus, which tops out at 5.
+    const doubles = [0, 1, 2, 3, 10, 20].map((combo) => attackFor(2, 'none', false, combo, false));
+    expect(doubles).toEqual([1, 2, 2, 3, 6, 6]);
   });
 });
 

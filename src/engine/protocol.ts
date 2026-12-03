@@ -2,12 +2,12 @@
 
 export const MATCH_COUNTDOWN_MS = 3000;
 export const MATCH_DURATION_MS = 120_000;
-/** The countdown warning starts at 1:30 into the match (30 seconds left)... */
+/** The hurry-up warning plays once, 1:30 into the match (30 seconds left). */
 export const WARNING_AT_MS = 90_000;
-/** ...and plays this many times, one second apart. */
-export const WARNING_BEEPS = 4;
 /** How long a knocked-out player waits before continuing. */
 export const KO_PAUSE_MS = 1500;
+
+export const CHAT_MAX_LENGTH = 120;
 
 export const SNAPSHOT_LENGTH = 200; // 10 x 20 visible cells, one digit each
 export const WS_PATH = '/ws';
@@ -40,6 +40,7 @@ export type ClientMessage =
   | { t: 'attack'; lines: number }
   /** The sender was knocked out. `final`: no garbage to clear, so the sender has lost. */
   | { t: 'ko'; final: boolean }
+  | { t: 'chat'; text: string }
   | { t: 'leave' };
 
 export type ServerMessage =
@@ -60,7 +61,18 @@ export type ServerMessage =
       sent: number;
       opponentSent: number;
     }
+  /** 'system': a notice from the server to this player only. */
+  | { t: 'chat'; from: 'you' | 'opponent' | 'system'; text: string }
   | { t: 'error'; message: string };
+
+/** One line of plain text: no control or direction-override characters, limited length. */
+export function chatText(raw: string): string {
+  const flat = raw
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return Array.from(flat).slice(0, CHAT_MAX_LENGTH).join('').trim();
+}
 
 export function roomCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
