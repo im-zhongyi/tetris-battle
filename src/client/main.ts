@@ -145,7 +145,51 @@ function onGameEvent(e: GameEvent): void {
   }
 }
 
+// ----------------------------------------------------------- in-game settings
+
+const settingsBtn = $<HTMLButtonElement>('settings-btn');
+const settingsPanel = $<HTMLDivElement>('settings-panel');
+const settingsNote = $<HTMLParagraphElement>('settings-note');
+const settingsBox = $<HTMLDivElement>('settings-box');
+
+/** Show the menu's own settings controls in a panel over the game. Single player pauses. */
+function openSettings(): void {
+  $('settings-slot').append(settingsBox);
+  settingsPanel.hidden = false;
+  settingsBtn.setAttribute('aria-expanded', 'true');
+  settingsNote.textContent = match
+    ? match.stage === 'ended' ? '' : 'The match keeps running while this is open.'
+    : game && phase !== 'over' ? 'Game paused while this is open.' : '';
+  if (!match) music.pause();
+}
+
+function closeSettings(): void {
+  if (settingsPanel.hidden) return;
+  settingsPanel.hidden = true;
+  settingsBtn.setAttribute('aria-expanded', 'false');
+  menu.insertBefore(settingsBox, menu.querySelector('.best'));
+  // Hand the keyboard back to the game, so Space does not press a focused control.
+  (document.activeElement as HTMLElement | null)?.blur();
+  input.reset();
+  if (!match && phase === 'playing') music.resume();
+}
+
+settingsBtn.addEventListener('click', () => {
+  sound.unlock();
+  sound.play('cursor');
+  settingsBtn.blur();
+  if (settingsPanel.hidden) openSettings();
+  else closeSettings();
+});
+$('settings-close').addEventListener('click', () => {
+  sound.play('cursor');
+  closeSettings();
+});
+
+// ------------------------------------------------------ starting and leaving
+
 function startGame(): void {
+  closeSettings();
   sound.unlock();
   music.stop();
   game = new Game();
@@ -164,6 +208,7 @@ function startGame(): void {
 }
 
 function showMenu(): void {
+  closeSettings();
   music.stop();
   phase = 'menu';
   game = null;
@@ -211,6 +256,7 @@ function setLayout(versus: boolean): void {
 
 /** Show the join form: before finding a match, or after a join or connection error. */
 function showLobby(message: string): void {
+  closeSettings();
   phase = 'lobby';
   match = null;
   game = null;
@@ -226,6 +272,7 @@ function showLobby(message: string): void {
 
 /** Joined a room: go to the 1v1 page. Start stays disabled until an opponent is there. */
 function showRoom(room: string): void {
+  closeSettings();
   joinedRoom = room;
   phase = 'room';
   match = null;
@@ -278,6 +325,7 @@ function onLobby(msg: Extract<ServerMessage, { t: 'lobby' }>): void {
 }
 
 function startMatch(msg: Extract<ServerMessage, { t: 'start' }>): void {
+  closeSettings();
   sound.unlock();
   music.stop();
   fx.reset();
@@ -357,6 +405,14 @@ $('match-leave').addEventListener('click', leaveVersus);
 
 input.onMeta = (a: MetaAction) => {
   sound.unlock();
+  // Esc / P close the settings panel first; in single player nothing else acts behind it.
+  if (!settingsPanel.hidden) {
+    if (a === 'pause') {
+      closeSettings();
+      return;
+    }
+    if (!inVersus() && a !== 'mute') return;
+  }
   if (inVersus()) {
     // No pause, restart or test garbage in a battle.
     const between = phase !== 'versus' || match?.stage === 'ended';
@@ -411,6 +467,8 @@ let last = performance.now();
 function step(now: number): void {
   const dt = Math.min(Math.max(0, now - last), 50);
   last = now;
+  // Single player is frozen while the settings panel is open; a 1v1 match cannot be.
+  if (!match && !settingsPanel.hidden) return;
 
   if (match) {
     match.tick(now);

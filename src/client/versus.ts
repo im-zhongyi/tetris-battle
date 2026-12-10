@@ -140,7 +140,10 @@ export class VersusMatch {
       }
       case 'garbage':
         // A knocked-out board is about to be reset, so attacks on it are wasted.
-        if (this.stage === 'playing' && this.koRemaining === 0) this.game.receiveGarbage(m.lines);
+        if (this.stage === 'playing' && this.koRemaining === 0) {
+          this.game.receiveGarbage(m.lines);
+          this.deps.fx.sendLines(true);
+        }
         break;
       case 'score':
         if (m.ko > this.score.ko) {
@@ -185,7 +188,11 @@ export class VersusMatch {
       return;
     }
     playEventSound(sound, e);
-    if (e.type === 'attack') send({ t: 'attack', lines: e.lines });
+    // Only the lines left after cancelling incoming garbage are sent.
+    if (e.type === 'attack') {
+      send({ t: 'attack', lines: e.lines });
+      fx.sendLines(false);
+    }
   }
 
   /** Visible 10x20 board, including the falling piece. */

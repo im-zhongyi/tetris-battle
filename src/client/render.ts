@@ -6,7 +6,10 @@ import {
   CELL, OPPONENT_SCALE, PALETTE, VIEW_H, VIEW_H_VERSUS, VIEW_W, VIEW_W_VERSUS, buildSprites,
   type Sprites,
 } from './assets';
-import { POPUP_LIFE, type Effects } from './fx';
+import {
+  PERFECT_LIFE_MS, POPUP_LIFE, SEND_FLIGHT_MS, SPIN_LIFE_MS, type Effects, type LineSend,
+  type SpinFx,
+} from './fx';
 import type { VersusMatch } from './versus';
 
 /** 'lobby': the 1v1 join form. 'room': on the 1v1 page, before the first round. */
@@ -41,6 +44,17 @@ const THEIRS_X = 608;
 const THEIRS_Y = (VS_Y - 8) * (1 - OPPONENT_SCALE);
 /** A side with nothing on it yet. */
 const EMPTY_SIDE: BoardState = { board: '', pending: 0, ko: false, hold: '', canHold: true, next: '' };
+
+/** A point in the opponent's (unscaled) layout, in canvas coordinates. */
+const theirPoint = (x: number, y: number) => ({
+  x: THEIRS_X + x * OPPONENT_SCALE,
+  y: THEIRS_Y + y * OPPONENT_SCALE,
+});
+// Send-line effect: squares in the chain, how far each trails the one ahead, and the landing spark.
+const SEND_SQUARES = 6;
+const SEND_SPACING = 0.07;
+const SEND_BURST_MS = 220;
+const SEND_SPARK_MS = 220;
 
 const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
 
@@ -258,7 +272,81 @@ export class Renderer {
     const hurry = m.stage === 'playing' && m.remainingMs <= m.durationMs - WARNING_AT_MS;
     this.drawTimer(m.remainingMs, hurry, v.now);
     this.drawPopups(v.fx, MINE.holdX + 2, VS_Y + 280, VS_HOLD_W - 2);
+    this.drawSends(v.fx.sends);
     this.drawVersusOverlay(m);
+  }
+
+  /**
+   * Lines being sent: hollow squares burst from the sender's board, arc across in a chain
+   * and spark at the bottom of the receiver's garbage meter.
+   */
+  private drawSends(sends: LineSend[]): void {
+    if (!sends.length) return;
+    const { ctx } = this;
+    const meterY = VS_Y + BOARD_H - 40;
+    ctx.save();
+    ctx.strokeStyle = '#4fe3ff';
+    ctx.shadowColor = '#06b6d4';
+    ctx.shadowBlur = 12;
+    ctx.lineJoin = 'round';
+
+    for (const s of sends) {
+      const from = s.incoming
+        ? theirPoint(THEIRS.boardX + BOARD_W / 2, VS_Y + BOARD_H / 2)
+        : { x: MINE.boardX + BOARD_W / 2, y: VS_Y + s.fromY };
+      const to = s.incoming
+        ? { x: MINE.boardX - 14, y: meterY }
+        : theirPoint(THEIRS.boardX - 14, meterY);
+      // Quadratic curve with its control point above both ends.
+      const ctrl = { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - 240 };
+
+      if (s.age < SEND_BURST_MS) {
+        const k = s.age / SEND_BURST_MS;
+        ctx.globalAlpha = 1 - k;
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2 + k * 2;
+          this.hollowSquare(from.x + Math.cos(a) * 44 * k, from.y + Math.sin(a) * 44 * k, 16 + 14 * k, a);
+        }
+      }
+
+      ctx.globalAlpha = 1;
+      for (let i = 0; i < SEND_SQUARES; i++) {
+        const t = s.age / SEND_FLIGHT_MS - i * SEND_SPACING;
+        if (t < 0 || t > 1) continue;
+        const u = 1 - t;
+        this.hollowSquare(
+          u * u * from.x + 2 * u * t * ctrl.x + t * t * to.x,
+          u * u * from.y + 2 * u * t * ctrl.y + t * t * to.y,
+          17 - i * 1.3,
+          s.age / 110 + i * 0.6,
+        );
+      }
+
+      const hit = s.age - SEND_FLIGHT_MS;
+      if (hit >= 0 && hit < SEND_SPARK_MS) {
+        const k = hit / SEND_SPARK_MS;
+        ctx.globalAlpha = 1 - k;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          ctx.moveTo(to.x + Math.cos(a) * (5 + 20 * k), to.y + Math.sin(a) * (5 + 20 * k));
+          ctx.lineTo(to.x + Math.cos(a) * (13 + 30 * k), to.y + Math.sin(a) * (13 + 30 * k));
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  private hollowSquare(x: number, y: number, size: number, angle: number): void {
+    const { ctx } = this;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.lineWidth = 3;
+    ctx.strokeRect(-size / 2, -size / 2, size, size);
+    ctx.restore();
   }
 
   /** The 1v1 page while waiting to start: both sides empty. */
@@ -576,6 +664,114 @@ export class Renderer {
       ctx.fillRect(bx + p.x - p.size / 2, by + p.y - p.size / 2, p.size, p.size);
     }
     ctx.globalAlpha = 1;
+    ctx.restore();
+
+    // Outside the board clip: the enlarged outline may reach past the edges.
+    for (const spin of fx.spins) this.drawSpin(spin);
+    if (fx.perfectAge !== null) this.drawPerfectClear(fx.perfectAge);
+  }
+
+  /** T-spin: the piece's outline, enlarged and turning once, white then pink. */
+  private drawSpin({ cells, age }: SpinFx): void {
+    const { ctx, bx, by } = this;
+    const t = age / SPIN_LIFE_MS;
+    const filled = new Set(cells.map(([x, y]) => `${x},${y}`));
+    const midX = cells.reduce((sum, c) => sum + c[0] + 0.5, 0) / cells.length;
+    const midY = cells.reduce((sum, c) => sum + c[1] + 0.5, 0) / cells.length;
+    const scale = 1.7 - 0.35 * t;
+    const color = age < 90 ? '#ffffff' : '#f472d0';
+
+    ctx.save();
+    ctx.translate(bx + midX * CELL, by + midY * CELL);
+    ctx.rotate(t * Math.PI * 2);
+    ctx.scale(scale, scale);
+    ctx.globalAlpha = t < 0.75 ? 1 : Math.max(0, (1 - t) / 0.25);
+    ctx.strokeStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 16;
+    ctx.lineWidth = 6 / scale;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    const edge = (x1: number, y1: number, x2: number, y2: number) => {
+      ctx.moveTo((x1 - midX) * CELL, (y1 - midY) * CELL);
+      ctx.lineTo((x2 - midX) * CELL, (y2 - midY) * CELL);
+    };
+    // Only the sides with no neighbouring cell, which together trace the shape.
+    for (const [x, y] of cells) {
+      if (!filled.has(`${x},${y - 1}`)) edge(x, y, x + 1, y);
+      if (!filled.has(`${x},${y + 1}`)) edge(x, y + 1, x + 1, y + 1);
+      if (!filled.has(`${x - 1},${y}`)) edge(x, y, x, y + 1);
+      if (!filled.has(`${x + 1},${y}`)) edge(x + 1, y, x + 1, y + 1);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Light rays fanning across the board, sparkles, and large text. */
+  private drawPerfectClear(age: number): void {
+    const { ctx, bx, by } = this;
+    const t = age / PERFECT_LIFE_MS;
+    const fade = Math.max(0, Math.min(1, t / 0.1, (1 - t) / 0.2));
+    const cx = bx + BOARD_W / 2;
+    const cy = by + BOARD_H * 0.42;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bx, by, BOARD_W, BOARD_H);
+    ctx.clip();
+    const glow = ctx.createRadialGradient(cx, cy, 10, cx, cy, BOARD_H * 0.7);
+    glow.addColorStop(0, 'rgba(217,249,157,0.75)');
+    glow.addColorStop(0.35, 'rgba(101,163,13,0.35)');
+    glow.addColorStop(1, 'rgba(20,83,45,0)');
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = glow;
+    ctx.fillRect(bx, by, BOARD_W, BOARD_H);
+    ctx.fillStyle = 'rgba(190,242,100,0.28)';
+    const rays = 14;
+    for (let i = 0; i < rays; i++) {
+      const a = (i / rays) * Math.PI * 2 + age / 900;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, BOARD_H, a, a + Math.PI / rays);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 12; i++) {
+      // Fixed scatter; each sparkle twinkles on its own phase.
+      const x = bx + 20 + ((i * 97) % (BOARD_W - 40));
+      const y = by + 40 + ((i * 173) % (BOARD_H - 80));
+      const r = 9 * Math.max(0, Math.sin(age / 110 + i * 1.7));
+      ctx.beginPath();
+      ctx.moveTo(x, y - r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.quadraticCurveTo(x, y, x, y + r);
+      ctx.quadraticCurveTo(x, y, x - r, y);
+      ctx.quadraticCurveTo(x, y, x, y - r);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // The words drop in from oversized.
+    const pop = age < 200 ? 1.35 - 0.35 * (age / 200) : 1;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(pop, pop);
+    ctx.globalAlpha = fade;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `italic 900 54px ${FONT}`;
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#14532d';
+    const fill = ctx.createLinearGradient(0, -55, 0, 55);
+    fill.addColorStop(0, '#ffffff');
+    fill.addColorStop(1, '#a3e635');
+    ctx.fillStyle = fill;
+    for (const [word, dy] of [['PERFECT', -29], ['CLEAR!', 29]] as const) {
+      ctx.strokeText(word, 0, dy);
+      ctx.fillText(word, 0, dy);
+    }
     ctx.restore();
   }
 

@@ -158,6 +158,51 @@
       .settings input[type="range"] { width: 11cqw; accent-color: #818cf8; }
       .best { font-size: 1.5cqw; color: #94a3b8; }
       .best b { color: #fde68a; }
+      #settings-box { display: flex; flex-direction: column; align-items: center; gap: 2.2cqw; }
+
+      /* In-game settings. Sizes are in canvas pixels (px / --vw), so both layouts match.
+         The panel is narrow enough to sit beside the board, which matters in a running match. */
+      #stage { --px: calc(100cqw / var(--vw)); }
+      #settings-btn, #settings-panel { position: absolute; left: calc(6 * var(--px)); }
+      #settings-btn {
+        top: calc(6 * var(--px));
+        width: calc(32 * var(--px));
+        height: calc(32 * var(--px));
+        padding: calc(5 * var(--px));
+        border-radius: calc(8 * var(--px));
+        background: #272d52;
+        box-shadow: none;
+        line-height: 0;
+      }
+      #settings-btn svg { width: 100%; height: 100%; }
+      #menu:not([hidden]) ~ #settings-btn { display: none; }
+      #settings-panel {
+        top: calc(44 * var(--px));
+        width: calc(142 * var(--px));
+        display: flex;
+        flex-direction: column;
+        gap: calc(12 * var(--px));
+        padding: calc(10 * var(--px));
+        border-radius: calc(12 * var(--px));
+        background: rgba(8, 12, 32, 0.97);
+        border: 1px solid rgba(148, 163, 255, 0.4);
+        font-size: calc(12.5 * var(--px));
+        color: #cbd5e1;
+      }
+      #settings-panel[hidden] { display: none; }
+      #settings-panel h2 { margin: 0; font-size: calc(14 * var(--px)); letter-spacing: 0.15em; color: #e0e7ff; }
+      #settings-panel #settings-box { align-items: stretch; gap: calc(12 * var(--px)); }
+      #settings-panel .settings {
+        flex-direction: column;
+        align-items: stretch;
+        gap: calc(12 * var(--px));
+        font-size: inherit;
+      }
+      #settings-panel input[type="range"] { display: block; width: 100%; margin: calc(4 * var(--px)) 0; }
+      #settings-panel input[type="checkbox"] { margin: 0 calc(4 * var(--px)) 0 0; vertical-align: middle; }
+      #settings-note { margin: 0; color: #fde68a; }
+      #settings-note:empty { display: none; }
+      #settings-close { font-size: inherit; padding: calc(8 * var(--px)); border-radius: calc(8 * var(--px)); }
     </style>
   </head>
   <body>
@@ -183,18 +228,21 @@
           <span><kbd>M</kbd> mute</span>
           <span><kbd>T</kbd> / <kbd>Enter</kbd> chat (1v1)</span>
         </div>
-        <div class="settings">
-          <label>Effects <input id="volume" type="range" min="0" max="100" step="5" value="70" /></label>
-          <label>Music <input id="music" type="range" min="0" max="100" step="5" value="40" /></label>
-          <label><input id="mute" type="checkbox" /> Mute</label>
-        </div>
-        <div class="settings">
-          <label><input id="hdfx" type="checkbox" checked /> Hard drop effects</label>
-          <label>
-            Soft drop speed
-            <input id="softrate" type="range" min="2" max="40" step="1" value="10" />
-            <b id="softrate-val">10</b> rows/s
-          </label>
+        <!-- Moved into the settings panel while that is open during a game. -->
+        <div id="settings-box">
+          <div class="settings">
+            <label>Effects <input id="volume" type="range" min="0" max="100" step="5" value="70" /></label>
+            <label>Music <input id="music" type="range" min="0" max="100" step="5" value="40" /></label>
+            <label><input id="mute" type="checkbox" /> Mute</label>
+          </div>
+          <div class="settings">
+            <label><input id="hdfx" type="checkbox" /> Hard drop effects</label>
+            <label>
+              Soft drop speed
+              <input id="softrate" type="range" min="2" max="40" step="1" value="10" />
+              <b id="softrate-val">10</b> rows/s
+            </label>
+          </div>
         </div>
         <div class="best">Best score: <b id="best">—</b></div>
       </div>
@@ -218,6 +266,19 @@
       <div id="chat" hidden>
         <div id="chat-log" role="log" aria-label="Chat messages"></div>
         <input id="chat-input" type="text" maxlength="120" autocomplete="off" aria-label="Chat message" />
+      </div>
+      <button id="settings-btn" type="button" aria-label="Settings" title="Settings" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="6" />
+          <circle cx="12" cy="12" r="1.6" />
+          <path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7" />
+        </svg>
+      </button>
+      <div id="settings-panel" role="dialog" aria-label="Settings" hidden>
+        <h2>SETTINGS</h2>
+        <div id="settings-slot"></div>
+        <p id="settings-note"></p>
+        <button id="settings-close" class="secondary" type="button">Close</button>
       </div>
     </div>
     <script type="module" src="/src/client/main.ts"></script>

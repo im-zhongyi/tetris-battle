@@ -6,12 +6,14 @@ import type { ClientMessage, ServerMessage } from '../src/engine/protocol';
 function setup() {
   const sounds: { name: string; at: number }[] = [];
   const sent: ClientMessage[] = [];
+  /** `incoming` flag of every send-line effect started. */
+  const sends: boolean[] = [];
   let now = 0;
   const noop = () => {};
   const deps = {
     sound: { play: (name: string) => sounds.push({ name, at: now }) },
     music: { start: noop, stop: noop, fade: 1 },
-    fx: { onEvent: noop, popups: [] },
+    fx: { onEvent: noop, popups: [], sendLines: (incoming: boolean) => sends.push(incoming) },
     input: { flush: noop, update: noop },
     send: (m: ClientMessage) => sent.push(m),
     softDropRate: 10,
@@ -25,7 +27,7 @@ function setup() {
     }
   };
   const named = (n: string) => sounds.filter((s) => s.name === n).map((s) => s.at);
-  return { match, sounds, sent, runTo, named };
+  return { match, sounds, sent, sends, runTo, named };
 }
 
 const end = (result: 'win' | 'lose' | 'draw'): ServerMessage => ({
@@ -81,11 +83,21 @@ describe('1v1 round (client)', () => {
     expect(named('gameover')).toHaveLength(1);
   });
 
-  it('applies incoming garbage', () => {
-    const { match, runTo } = setup();
+  it('applies incoming garbage and shows it arriving', () => {
+    const { match, sends, runTo } = setup();
     runTo(4000);
     match.onMessage({ t: 'garbage', lines: 4 });
     expect(match.game.pendingGarbage).toBe(4);
+    expect(sends).toEqual([true]);
+  });
+
+  it('shows the send effect only when lines actually go out', () => {
+    const { match, sent, sends, runTo } = setup();
+    runTo(4000);
+    const emit = match.game.onEvent;
+    emit({ type: 'attack', lines: 2 });
+    expect(sent).toContainEqual({ t: 'attack', lines: 2 });
+    expect(sends).toEqual([false]);
   });
 
   it.each([
