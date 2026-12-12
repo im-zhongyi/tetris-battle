@@ -1,9 +1,9 @@
 import {
   BUFFER, CELL_GARBAGE, COLS, GARBAGE_CAP, LOCK_DELAY_MS, MAX_LOCK_RESETS,
   PIECE_TYPES, ROWS, VISIBLE, type PieceType,
-} from './constants';
-import { SHAPES, kicks } from './pieces';
-import { mulberry32 } from './rng';
+} from './constants.ts';
+import { SHAPES, kicks } from './pieces.ts';
+import { mulberry32 } from './rng.ts';
 
 export interface ActivePiece {
   type: PieceType;

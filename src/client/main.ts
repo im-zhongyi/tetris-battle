@@ -90,9 +90,30 @@ hdfxBox.addEventListener('change', () => {
 softRate.addEventListener('input', () => {
   settings.softDropRate = Number(softRate.value);
   softRateVal.textContent = softRate.value;
-  if (game) game.softDropRate = settings.softDropRate;
+  // In a match the change has to be recorded for the server, so it goes through the match.
+  if (match) match.softDropRate = settings.softDropRate;
+  else if (game) game.softDropRate = settings.softDropRate;
   saveSettings(settings);
 });
+/** A left/right movement slider: show the saved value and apply changes at once. */
+function moveSlider(id: string, key: 'moveSpeed' | 'moveDelayMs'): void {
+  const slider = $<HTMLInputElement>(id);
+  const label = $<HTMLElement>(`${id}-val`);
+  const show = () => {
+    slider.value = String(settings[key]);
+    label.textContent = String(settings[key]);
+    input.dasMs = settings.moveDelayMs;
+    input.arrMs = 1000 / settings.moveSpeed;
+  };
+  slider.addEventListener('input', () => {
+    settings[key] = Number(slider.value);
+    show();
+    saveSettings(settings);
+  });
+  show();
+}
+moveSlider('movespeed', 'moveSpeed');
+moveSlider('movedelay', 'moveDelayMs');
 const musicSlider = $<HTMLInputElement>('music');
 music.volume = settings.musicVolume;
 musicSlider.value = String(Math.round(settings.musicVolume * 100));
@@ -150,11 +171,9 @@ function onGameEvent(e: GameEvent): void {
 const settingsBtn = $<HTMLButtonElement>('settings-btn');
 const settingsPanel = $<HTMLDivElement>('settings-panel');
 const settingsNote = $<HTMLParagraphElement>('settings-note');
-const settingsBox = $<HTMLDivElement>('settings-box');
 
-/** Show the menu's own settings controls in a panel over the game. Single player pauses. */
+/** Show the settings panel over the menu or game. A single player game pauses. */
 function openSettings(): void {
-  $('settings-slot').append(settingsBox);
   settingsPanel.hidden = false;
   settingsBtn.setAttribute('aria-expanded', 'true');
   settingsNote.textContent = match
@@ -167,7 +186,6 @@ function closeSettings(): void {
   if (settingsPanel.hidden) return;
   settingsPanel.hidden = true;
   settingsBtn.setAttribute('aria-expanded', 'false');
-  menu.insertBefore(settingsBox, menu.querySelector('.best'));
   // Hand the keyboard back to the game, so Space does not press a focused control.
   (document.activeElement as HTMLElement | null)?.blur();
   input.reset();

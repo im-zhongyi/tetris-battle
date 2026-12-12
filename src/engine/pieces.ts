@@ -1,4 +1,4 @@
-import type { PieceType } from './constants';
+import type { PieceType } from './constants.ts';
 
 export type Pt = [number, number];
 

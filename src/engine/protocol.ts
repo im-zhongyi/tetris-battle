@@ -1,4 +1,5 @@
 /** Messages shared by the browser client and the match server (JSON over WebSocket). */
+import type { LogEntry } from './sim.ts';
 
 export const MATCH_COUNTDOWN_MS = 3000;
 export const MATCH_DURATION_MS = 120_000;
@@ -14,8 +15,11 @@ export const WS_PATH = '/ws';
 
 export type Result = 'win' | 'lose' | 'draw';
 
-/** 'topOut': a player was knocked out with no garbage on their board. */
-export type EndReason = 'time' | 'opponentLeft' | 'topOut';
+/**
+ * 'topOut': a player was knocked out with no garbage on their board.
+ * 'outOfSync': a player's game stalled or ran ahead of the match clock.
+ */
+export type EndReason = 'time' | 'opponentLeft' | 'topOut' | 'outOfSync';
 
 /** What a player's opponent needs to draw their side. */
 export interface BoardState {
@@ -36,10 +40,8 @@ export type ClientMessage =
   | { t: 'join'; room: string }
   /** The player pressed Start. */
   | { t: 'ready' }
-  | ({ t: 'state' } & BoardState)
-  | { t: 'attack'; lines: number }
-  /** The sender was knocked out. `final`: no garbage to clear, so the sender has lost. */
-  | { t: 'ko'; final: boolean }
+  /** The sender has played up to (not including) tick `upTo`, with these inputs. */
+  | { t: 'input'; upTo: number; actions: LogEntry[] }
   | { t: 'chat'; text: string }
   | { t: 'leave' };
 
@@ -49,7 +51,8 @@ export type ServerMessage =
   /** Each player gets their own seed, so their piece sequences differ. */
   | { t: 'start'; seed: number; countdownMs: number; durationMs: number }
   | ({ t: 'opponent' } & BoardState)
-  | { t: 'garbage'; lines: number }
+  /** The receiver reports `id` back in its inputs on the tick it takes the garbage. */
+  | { t: 'garbage'; id: number; lines: number }
   /** ko = knockouts scored; sent = garbage lines sent. */
   | { t: 'score'; ko: number; opponentKo: number; sent: number; opponentSent: number }
   | {

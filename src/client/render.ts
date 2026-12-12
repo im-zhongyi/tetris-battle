@@ -493,7 +493,10 @@ export class Renderer {
       // ctx.fillText(`K.O.   ${r.ko} : ${r.opponentKo}`, cx, cy - 34);
       // ctx.fillText(`Lines sent   ${r.sent} : ${r.opponentSent}`, cx, cy - 6);
       const why =
-        r.reason === 'opponentLeft' ? 'Your opponent left the match': '';
+        r.reason === 'opponentLeft' ? 'Your opponent left the match'
+        : r.reason !== 'outOfSync' ? ''
+        : r.result === 'lose' ? 'Your game lost sync with the server'
+        : 'Your opponent lost sync';
       if (why) {
         ctx.fillStyle = '#cbd5e1';
         ctx.font = `600 14px ${FONT}`;

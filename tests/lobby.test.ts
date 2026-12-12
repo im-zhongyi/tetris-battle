@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Lobby } from '../server/lobby';
+import { COLS, ROWS, type PieceType } from '../src/engine/constants';
 import type { ServerMessage } from '../src/engine/protocol';
+import { PlayerSim, TICK_MS, type InputCode, type LogEntry } from '../src/engine/sim';
 
 function client(lobby: Lobby) {
   const inbox: ServerMessage[] = [];
@@ -9,16 +11,55 @@ function client(lobby: Lobby) {
     [...inbox].reverse().find((m) => m.t === t) as Extract<ServerMessage, { t: T }> | undefined;
   return { conn, inbox, last };
 }
+type Client = ReturnType<typeof client>;
 
-function match() {
-  const lobby = new Lobby();
+/** Two players in a running match, with access to the server's copies of their games. */
+function match(pieces?: PieceType[]) {
+  const sims: PlayerSim[] = [];
+  const lobby = new Lobby({
+    createSim: (seed) => {
+      const sim = new PlayerSim(seed, pieces);
+      sims.push(sim);
+      return sim;
+    },
+  });
   const a = client(lobby);
   const b = client(lobby);
   a.conn.receive({ t: 'join', room: '' });
   b.conn.receive({ t: 'join', room: '' });
   a.conn.receive({ t: 'ready' });
   b.conn.receive({ t: 'ready' });
-  return { lobby, a, b };
+  const started = Date.now();
+  /** The tick the match clock is on. */
+  const clock = () => Math.max(0, Math.floor((Date.now() - started - 3000) / TICK_MS));
+  const report = (c: Client, actions: LogEntry[] = []) =>
+    c.conn.receive({ t: 'input', upTo: clock(), actions });
+  /** Let time pass with the given players reporting as a browser would. */
+  const play = (ms: number, ...players: Client[]) => {
+    for (let left = ms; left > 0; left -= 500) {
+      vi.advanceTimersByTime(Math.min(500, left));
+      players.forEach((p) => report(p));
+    }
+  };
+  /** Press keys on the next tick the server has not replayed for this player. */
+  const press = (c: Client, sim: PlayerSim, ...codes: InputCode[]) => {
+    const tick = sim.tick;
+    c.conn.receive({ t: 'input', upTo: tick + 1, actions: codes.map((code) => [tick, code]) });
+  };
+  return { a, b, sims, play, press, report };
+}
+
+/** Line up a tetris on the server's copy, for an I piece to finish. */
+function setUpTetris(sim: PlayerSim) {
+  const { board } = sim.game;
+  for (let y = ROWS - 4; y < ROWS; y++) for (let x = 0; x < 9; x++) board[y * COLS + x] = 1;
+  board[(ROWS - 5) * COLS] = 1; // leftover block, so this is not a perfect clear
+}
+const TETRIS: InputCode[] = ['CW', 'R', 'R', 'R', 'R', 'HD'];
+
+/** Stack to the top, so the next hard drop knocks the player out. */
+function stackToTop(sim: PlayerSim, cell: number) {
+  for (let y = 16; y < ROWS; y++) for (let x = 1; x < COLS; x++) sim.game.board[y * COLS + x] = cell;
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -37,6 +78,8 @@ describe('lobby', () => {
     b.conn.receive({ t: 'ready' });
     expect(a.last('start')).toMatchObject({ countdownMs: 3000, durationMs: 120_000 });
     expect(a.last('start')!.seed).not.toBe(b.last('start')!.seed);
+    // Each sees the other's upcoming pieces before GO.
+    expect(a.last('opponent')!.next).toHaveLength(5);
   });
 
   it('rejects a third player in a room', () => {
@@ -46,61 +89,20 @@ describe('lobby', () => {
     expect(c.last('error')!.message).toContain('full');
   });
 
-  it('relays garbage to the opponent only, after the countdown', () => {
-    const { a, b } = match();
-    a.conn.receive({ t: 'attack', lines: 4 });
-    expect(b.last('garbage')).toBeUndefined();
-    vi.advanceTimersByTime(3000);
-    a.conn.receive({ t: 'attack', lines: 4 });
-    expect(b.last('garbage')).toEqual({ t: 'garbage', lines: 4 });
-    expect(a.last('garbage')).toBeUndefined();
-    expect(b.last('score')).toMatchObject({ opponentSent: 4, sent: 0 });
-  });
-
-  it('ends after 2 minutes; more KOs beats more lines sent', () => {
-    const { a, b } = match();
-    vi.advanceTimersByTime(3000);
-    a.conn.receive({ t: 'attack', lines: 10 });
-    a.conn.receive({ t: 'ko', final: false }); // a was knocked out, so b scores
-    vi.advanceTimersByTime(119_000);
-    expect(a.last('end')).toBeUndefined();
-    vi.advanceTimersByTime(2000);
-    expect(a.last('end')).toMatchObject({ result: 'lose', reason: 'time', sent: 10, opponentKo: 1 });
-    expect(b.last('end')).toMatchObject({ result: 'win', ko: 1 });
-  });
-
-  it('breaks a KO tie on lines sent, otherwise draws', () => {
-    const first = match();
-    vi.advanceTimersByTime(3000);
-    first.b.conn.receive({ t: 'attack', lines: 2 });
-    vi.advanceTimersByTime(121_000);
-    expect(first.b.last('end')!.result).toBe('win');
-    expect(first.a.last('end')!.result).toBe('lose');
-
-    const second = match();
-    vi.advanceTimersByTime(125_000);
-    expect(second.a.last('end')!.result).toBe('draw');
-  });
-
   it('awards the win if the opponent disconnects, and allows a new match', () => {
-    const { lobby, a, b } = match();
+    const lobby = new Lobby();
+    const a = client(lobby);
+    const b = client(lobby);
+    a.conn.receive({ t: 'join', room: '' });
+    b.conn.receive({ t: 'join', room: '' });
+    a.conn.receive({ t: 'ready' });
+    b.conn.receive({ t: 'ready' });
     b.conn.close();
     expect(a.last('end')).toMatchObject({ result: 'win', reason: 'opponentLeft' });
     expect(a.last('lobby')).toMatchObject({ players: 1, youReady: false });
     const c = client(lobby);
     c.conn.receive({ t: 'join', room: '' });
     expect(a.last('lobby')!.players).toBe(2);
-  });
-
-  it('ignores malformed board snapshots', () => {
-    const { a, b } = match();
-    const state = { t: 'state', pending: 1, ko: false, hold: 'T', canHold: false, next: 'IOSZJ' } as const;
-    a.conn.receive({ ...state, board: 'x'.repeat(200) });
-    a.conn.receive({ ...state, board: '0'.repeat(200), next: 'IOSZJLL' });
-    a.conn.receive({ ...state, board: '0'.repeat(200), hold: 'Q' });
-    expect(b.last('opponent')).toBeUndefined();
-    a.conn.receive({ ...state, board: '0'.repeat(200) });
-    expect(b.last('opponent')).toMatchObject({ pending: 1, hold: 'T', canHold: false, next: 'IOSZJ' });
   });
 
   it('forgets a Start press when that opponent leaves', () => {
@@ -115,7 +117,160 @@ describe('lobby', () => {
     c.conn.receive({ t: 'ready' });
     expect(a.last('start')).toBeUndefined();
   });
+});
 
+describe('the server referees from inputs', () => {
+  it('works out garbage and the opponent board itself', () => {
+    const { a, b, sims, play, press } = match(['I', 'O']);
+    play(3500, a, b);
+    setUpTetris(sims[0]);
+    press(a, sims[0], ...TETRIS);
+    expect(b.last('garbage')).toEqual({ t: 'garbage', id: 1, lines: 4 });
+    expect(a.last('garbage')).toBeUndefined();
+    expect(b.last('score')).toMatchObject({ opponentSent: 4, sent: 0 });
+    expect(b.last('opponent')!.board).toBe(sims[0].boardState().board);
+  });
+
+  it('counts lines spent cancelling incoming garbage as sent', () => {
+    const { a, b, sims, play, press } = match(['I', 'I', 'I']);
+    play(3500, a, b);
+    const bottomRow = (sim: PlayerSim) => {
+      for (let x = 4; x < COLS; x++) sim.game.board[(ROWS - 1) * COLS + x] = 1;
+    };
+    // A perfect clear sends a 10 lines.
+    bottomRow(sims[0]);
+    press(a, sims[0], 'L', 'L', 'L', 'HD');
+    const tick = sims[1].tick;
+    b.conn.receive({ t: 'input', upTo: tick + 1, actions: [[tick, 'GARBAGE', 1]] });
+    expect(sims[1].game.pendingGarbage).toBe(10);
+
+    // b then attacks with 15: a single (0), then a perfect-clear tetris on a 1 combo.
+    bottomRow(sims[1]);
+    sims[1].game.board[(ROWS - 2) * COLS + 9] = 1; // leftover block: not a perfect clear yet
+    press(b, sims[1], 'L', 'L', 'L', 'HD');
+    sims[1].game.board.fill(0);
+    for (let y = ROWS - 4; y < ROWS; y++) for (let x = 0; x < 9; x++) sims[1].game.board[y * COLS + x] = 1;
+    press(b, sims[1], ...TETRIS);
+
+    expect(sims[1].game.pendingGarbage).toBe(0);
+    expect(a.last('garbage')!.lines).toBe(5); // only what was left over arrives
+    expect(b.last('score')).toMatchObject({ sent: 15, opponentSent: 10 });
+    expect(a.last('score')).toMatchObject({ sent: 10, opponentSent: 15 });
+  });
+
+  it('ignores anything a browser merely claims', () => {
+    const { a, b, play } = match();
+    play(3500, a, b);
+    a.conn.receive({ t: 'attack', lines: 40 });
+    a.conn.receive({ t: 'ko', final: true });
+    a.conn.receive({ t: 'state', board: '8'.repeat(200), pending: 0, ko: false });
+    a.conn.receive({ t: 'input', upTo: 5, actions: [[0, 'GARBAGE', 99], [0, 'WIN'], 'x', null] });
+    a.conn.receive({ t: 'input', upTo: 'all', actions: 'none' });
+    for (const p of [a, b]) {
+      expect(p.last('garbage')).toBeUndefined();
+      expect(p.last('score')).toBeUndefined();
+      expect(p.last('end')).toBeUndefined();
+    }
+    expect(b.last('opponent')!.board).not.toContain('8');
+  });
+
+  it('gives garbage to a player who takes it once, however often they say so', () => {
+    const { a, b, sims, play, press } = match(['I', 'O']);
+    play(3500, a, b);
+    setUpTetris(sims[0]);
+    press(a, sims[0], ...TETRIS);
+    const tick = sims[1].tick;
+    b.conn.receive({ t: 'input', upTo: tick + 1, actions: [[tick, 'GARBAGE', 1], [tick, 'GARBAGE', 1]] });
+    expect(sims[1].game.pendingGarbage).toBe(4);
+  });
+
+  it('gives garbage to a player who never takes it', () => {
+    const { a, b, sims, play, press } = match(['I', 'O']);
+    play(3500, a, b);
+    setUpTetris(sims[0]);
+    press(a, sims[0], ...TETRIS);
+    play(2000, a, b);
+    expect(sims[1].game.pendingGarbage).toBe(0);
+    play(2000, a, b);
+    const onBoard = sims[1].game.board.includes(8);
+    expect(sims[1].game.pendingGarbage === 4 || onBoard).toBe(true);
+  });
+
+  it('fails a player who claims to be ahead of the match clock', () => {
+    const { a, b, play } = match();
+    play(3500, a, b);
+    a.conn.receive({ t: 'input', upTo: 5000, actions: [] });
+    expect(a.last('end')).toMatchObject({ result: 'lose', reason: 'outOfSync' });
+    expect(b.last('end')).toMatchObject({ result: 'win', reason: 'outOfSync' });
+  });
+
+  it('fails a player whose game stops or is slowed down', () => {
+    const { a, b, play } = match();
+    play(7000, b);
+    expect(a.last('end')).toBeUndefined();
+    play(2000, b);
+    expect(a.last('end')).toMatchObject({ result: 'lose', reason: 'outOfSync' });
+    expect(b.last('end')).toMatchObject({ result: 'win' });
+  });
+
+  it('scores a K.O. and lets the knocked-out player continue', () => {
+    const { a, b, sims, play, press } = match();
+    play(3500, a, b);
+    stackToTop(sims[1], 8);
+    press(b, sims[1], 'HD');
+    expect(a.last('score')).toMatchObject({ ko: 1, opponentKo: 0 });
+    play(3000, a, b);
+    expect(sims[1].game.gameOver).toBe(false);
+    expect(a.last('end')).toBeUndefined();
+  });
+
+  it('ends the round at once when a player tops out with no garbage', () => {
+    const { a, b, sims, play, press } = match();
+    play(3500, a, b);
+    // b is ahead on K.O.s, but still loses by topping out.
+    stackToTop(sims[0], 8);
+    press(a, sims[0], 'HD');
+    stackToTop(sims[1], 2);
+    press(b, sims[1], 'HD');
+    expect(b.last('end')).toMatchObject({ result: 'lose', reason: 'topOut', ko: 1, opponentKo: 1 });
+    expect(a.last('end')).toMatchObject({ result: 'win', reason: 'topOut' });
+    expect(a.last('lobby')).toMatchObject({ players: 2, youReady: false });
+  });
+
+  it('ends after 2 minutes; more KOs beats more lines sent', () => {
+    const { a, b, sims, play, press } = match(['I', 'O']);
+    play(3500, a, b);
+    setUpTetris(sims[0]);
+    press(a, sims[0], ...TETRIS);
+    sims[0].game.board.fill(0);
+    stackToTop(sims[0], 8);
+    press(a, sims[0], 'HD'); // a is knocked out, so b scores
+    sims[0].game.board.fill(0);
+    play(3000, a, b);
+    for (const sim of sims) sim.step = function () { this.tick++; }; // freeze both boards
+    play(118_000, a, b);
+    expect(a.last('end')).toMatchObject({ result: 'lose', reason: 'time', sent: 4, opponentKo: 1 });
+    expect(b.last('end')).toMatchObject({ result: 'win', ko: 1 });
+  });
+
+  it('breaks a KO tie on lines sent, otherwise draws', () => {
+    const first = match(['I', 'O']);
+    first.play(3500, first.a, first.b);
+    setUpTetris(first.sims[1]);
+    first.press(first.b, first.sims[1], ...TETRIS);
+    for (const sim of first.sims) sim.step = function () { this.tick++; };
+    first.play(122_000, first.a, first.b);
+    expect(first.b.last('end')).toMatchObject({ result: 'win', reason: 'time' });
+    expect(first.a.last('end')!.result).toBe('lose');
+
+    const second = match();
+    for (const sim of second.sims) sim.step = function () { this.tick++; };
+    second.play(125_000, second.a, second.b);
+    expect(second.a.last('end')).toMatchObject({ result: 'draw', reason: 'time' });
+  });
+});
+
+describe('chat', () => {
   it('delivers chat to both players in the room, as one clean line', () => {
     const lobby = new Lobby();
     const a = client(lobby);
@@ -124,7 +279,7 @@ describe('lobby', () => {
     a.conn.receive({ t: 'chat', text: 'anyone?' });
     expect(a.last('chat')).toBeUndefined(); // nobody to hear it
     b.conn.receive({ t: 'join', room: 'CHAT' });
-    a.conn.receive({ t: 'chat', text: '  hi\n\u202Ethere\u0007 ' });
+    a.conn.receive({ t: 'chat', text: '  hi\n‮there\u0007 ' });
     expect(a.last('chat')).toEqual({ t: 'chat', from: 'you', text: 'hi there' });
     expect(b.last('chat')).toEqual({ t: 'chat', from: 'opponent', text: 'hi there' });
   });
@@ -147,16 +302,5 @@ describe('lobby', () => {
     vi.advanceTimersByTime(5000);
     a.conn.receive({ t: 'chat', text: 'later' });
     expect(b.last('chat')!.text).toBe('later');
-  });
-
-  it('ends the round at once when a player tops out with no garbage', () => {
-    const { a, b } = match();
-    vi.advanceTimersByTime(3000);
-    // b is ahead on K.O.s, but still loses by topping out.
-    a.conn.receive({ t: 'ko', final: false });
-    b.conn.receive({ t: 'ko', final: true });
-    expect(b.last('end')).toMatchObject({ result: 'lose', reason: 'topOut', ko: 1, opponentKo: 1 });
-    expect(a.last('end')).toMatchObject({ result: 'win', reason: 'topOut' });
-    expect(a.last('lobby')).toMatchObject({ players: 2, youReady: false });
   });
 });

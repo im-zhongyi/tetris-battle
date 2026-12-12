@@ -1,6 +1,11 @@
 import type { Game } from '../engine/game';
 
+/** What held and pressed keys act on: a game, or a 1v1 side that also records inputs. */
+export type Controls = Pick<Game, 'move' | 'rotate' | 'hardDrop' | 'hold' | 'softDrop'>;
+
+/** Default hold time before a sideways key starts repeating (DAS). */
 export const DAS_MS = 150;
+/** Default time between repeats (ARR). */
 export const ARR_MS = 28;
 
 export type MetaAction = 'pause' | 'restart' | 'mute' | 'debugGarbage' | 'confirm' | 'menu' | 'chat';
@@ -35,6 +40,9 @@ export class Input {
   private dir: -1 | 0 | 1 = 0;
   private das = 0;
   private arr = 0;
+  /** The player's own delay and repeat interval, from settings. */
+  dasMs = DAS_MS;
+  arrMs = ARR_MS;
   onMeta: (a: MetaAction) => void = () => {};
 
   constructor(target: Window) {
@@ -85,15 +93,15 @@ export class Input {
     this.held.delete(action);
     if (action === 'left' || action === 'right') {
       // Fall back to the other direction if it is still held; its DAS stays charged.
-      if (this.held.has('left')) { this.dir = -1; this.das = DAS_MS; }
-      else if (this.held.has('right')) { this.dir = 1; this.das = DAS_MS; }
+      if (this.held.has('left')) { this.dir = -1; this.das = this.dasMs; }
+      else if (this.held.has('right')) { this.dir = 1; this.das = this.dasMs; }
       else this.dir = 0;
       this.arr = 0;
     }
   }
 
   /** Apply queued presses and held-key repeats to the game. */
-  update(dt: number, game: Game): void {
+  update(dt: number, game: Controls): void {
     for (const a of this.queue) {
       switch (a) {
         case 'left': game.move(-1); break;
@@ -109,11 +117,13 @@ export class Input {
     game.softDrop = this.held.has('down');
 
     if (this.dir !== 0) {
+      const waiting = this.das < this.dasMs;
       this.das += dt;
-      if (this.das >= DAS_MS) {
-        this.arr += dt;
-        while (this.arr >= ARR_MS) {
-          this.arr -= ARR_MS;
+      if (this.das >= this.dasMs) {
+        // The first repeat comes as soon as the delay is over, even at a slow speed.
+        this.arr += waiting ? this.arrMs : dt;
+        while (this.arr >= this.arrMs) {
+          this.arr -= this.arrMs;
           if (!game.move(this.dir, true)) { this.arr = 0; break; }
         }
       }

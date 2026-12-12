@@ -31,15 +31,22 @@ message plays the countdown sound; clicking the chat or sending plays the cursor
 - Rounds last 2:00. A warning plays at 1:30.
 - Garbage sent: double 1, triple 2, tetris 4, T-spin single/double/triple 2/4/6,
   plus back-to-back and combo bonuses; perfect clear +10. A single sends nothing.
-  Your attack cancels incoming garbage first.
+  Your attack cancels incoming garbage first; the cancelled lines still count as sent.
 - Each player gets a different piece sequence.
 - Topping out with garbage on your board is a K.O.: the garbage rows are removed, your own
   blocks keep their shape (lowered), and you keep playing.
 - Topping out with no garbage on your board loses the round immediately.
 - At time up, most K.O.s wins; ties go to lines sent; otherwise a draw.
 
-Match timings are in `src/engine/protocol.ts`. The server trusts what each client reports,
-so it is suited to playing with people you know.
+Match timings are in `src/engine/protocol.ts`.
+
+## Fair play
+
+Browsers send only their inputs. The server replays them on its own copy of each game
+(`src/engine/sim.ts`), and that copy decides garbage, K.O.s, the board the opponent sees and
+the result. A player whose game falls 5 seconds behind the match clock, or runs ahead of it,
+loses the round. This stops forged messages and slowed-down games, but not a program that
+plays the pieces for someone.
 
 ## Develop
 

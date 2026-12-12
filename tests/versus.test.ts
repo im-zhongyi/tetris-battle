@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Controls } from '../src/client/input';
 import { VersusMatch } from '../src/client/versus';
 import type { ClientMessage, ServerMessage } from '../src/engine/protocol';
 
@@ -10,11 +11,14 @@ function setup() {
   const sends: boolean[] = [];
   let now = 0;
   const noop = () => {};
+  /** Key presses to apply on the next tick. */
+  const presses: ((c: Controls) => void)[] = [];
+  const update = (_dt: number, c: Controls) => presses.splice(0).forEach((press) => press(c));
   const deps = {
     sound: { play: (name: string) => sounds.push({ name, at: now }) },
     music: { start: noop, stop: noop, fade: 1 },
     fx: { onEvent: noop, popups: [], sendLines: (incoming: boolean) => sends.push(incoming) },
-    input: { flush: noop, update: noop },
+    input: { flush: noop, update },
     send: (m: ClientMessage) => sent.push(m),
     softDropRate: 10,
   } as unknown as ConstructorParameters<typeof VersusMatch>[1];
@@ -27,7 +31,9 @@ function setup() {
     }
   };
   const named = (n: string) => sounds.filter((s) => s.name === n).map((s) => s.at);
-  return { match, sounds, sent, sends, runTo, named };
+  /** Every input reported to the server so far. */
+  const reported = () => sent.flatMap((m) => (m.t === 'input' ? m.actions.map((a) => a[1]) : []));
+  return { match, sounds, sends, presses, reported, runTo, named };
 }
 
 const end = (result: 'win' | 'lose' | 'draw'): ServerMessage => ({
@@ -55,48 +61,49 @@ describe('1v1 round (client)', () => {
     expect(match.stage).toBe('timeup');
   });
 
-  it('plays died on a K.O., reports it, and continues', () => {
-    const { match, sent, runTo, named } = setup();
+  it('plays died on a K.O. and continues, reporting only its inputs', () => {
+    const { match, presses, reported, runTo, named } = setup();
     runTo(4000);
     for (let y = 16; y < 40; y++) for (let x = 1; x < 10; x++) match.game.board[y * 10 + x] = 8;
-    match.game.hardDrop();
+    presses.push((c) => c.hardDrop());
+    match.tick(4100); // not runTo, which would wipe the board
     expect(named('died')).toHaveLength(1);
     expect(named('gameover')).toHaveLength(0);
-    expect(sent).toContainEqual({ t: 'ko', final: false });
-    runTo(6000);
+    expect(match.koRemaining).toBeGreaterThan(0);
+    runTo(6500);
+    expect(reported()).toEqual(['HD']);
     expect(match.game.gameOver).toBe(false);
     expect(match.stage).toBe('playing');
   });
 
-  it('loses when knocked out with no garbage, keeping the board', () => {
-    const { match, sent, runTo, named } = setup();
+  it('stops when knocked out with no garbage, keeping the board', () => {
+    const { match, presses, reported, runTo, named } = setup();
     runTo(4000);
     for (let y = 16; y < 40; y++) for (let x = 1; x < 10; x++) match.game.board[y * 10 + x] = 2;
-    match.game.hardDrop();
+    presses.push((c) => c.hardDrop());
+    match.tick(4100); // not runTo, which would wipe the board
     expect(match.stage).toBe('toppedOut');
-    expect(sent).toContainEqual({ t: 'ko', final: true });
-    match.tick(6000);
-    expect(match.game.gameOver).toBe(true);
+    expect(reported()).toEqual(['HD']);
     expect(match.game.board.includes(2)).toBe(true);
     match.onMessage({ ...end('lose'), reason: 'topOut' } as ServerMessage);
     expect(named('died')).toHaveLength(1);
     expect(named('gameover')).toHaveLength(1);
   });
 
-  it('applies incoming garbage and shows it arriving', () => {
-    const { match, sends, runTo } = setup();
+  it('takes incoming garbage on the next tick and tells the server', () => {
+    const { match, sends, reported, runTo } = setup();
     runTo(4000);
-    match.onMessage({ t: 'garbage', lines: 4 });
+    match.onMessage({ t: 'garbage', id: 7, lines: 4 });
+    runTo(4100);
     expect(match.game.pendingGarbage).toBe(4);
     expect(sends).toEqual([true]);
+    expect(reported()).toEqual(['GARBAGE']);
   });
 
-  it('shows the send effect only when lines actually go out', () => {
-    const { match, sent, sends, runTo } = setup();
+  it('shows the send effect when lines go out', () => {
+    const { match, sends, runTo } = setup();
     runTo(4000);
-    const emit = match.game.onEvent;
-    emit({ type: 'attack', lines: 2 });
-    expect(sent).toContainEqual({ t: 'attack', lines: 2 });
+    match.game.onEvent({ type: 'attack', lines: 2 });
     expect(sends).toEqual([false]);
   });
 

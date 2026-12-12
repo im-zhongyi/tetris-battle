@@ -1,18 +1,22 @@
 /**
  * Transport-independent 1v1 lobby and match referee.
- * Clients simulate their own boards; the server pairs players, shares the piece seed,
- * relays garbage and board snapshots, keeps the score, and ends the match on time.
+ * The server pairs players and gives each a piece seed. Players send only their inputs;
+ * the server replays them on its own copy of each game, and that copy decides garbage,
+ * K.O.s, the board the opponent sees and the result.
  */
 import {
-  MATCH_COUNTDOWN_MS, MATCH_DURATION_MS, SNAPSHOT_LENGTH, chatText, roomCode,
-  NEXT_COUNT, type ClientMessage, type EndReason, type Result, type ServerMessage,
+  MATCH_COUNTDOWN_MS, MATCH_DURATION_MS, chatText, roomCode,
+  type ClientMessage, type EndReason, type Result, type ServerMessage,
 } from '../src/engine/protocol.ts';
+import { INPUT_CODES, PlayerSim, TICK_MS, type LogEntry } from '../src/engine/sim.ts';
 
 export interface LobbyOptions {
   countdownMs?: number;
   durationMs?: number;
   /** Extra time to accept last-moment messages before declaring the result. */
   graceMs?: number;
+  /** Makes each player's game; tests use this to set up a board. */
+  createSim?: (seed: number) => PlayerSim;
 }
 
 export interface Connection {
@@ -26,10 +30,18 @@ interface Player {
   ready: boolean;
   /** Knockouts this player has scored. */
   ko: number;
-  /** Garbage lines this player has sent. */
+  /** Garbage lines this player has sent, including any used up cancelling incoming ones. */
   sent: number;
   /** When this player's recent chat messages were sent, for rate limiting. */
   chatTimes: number[];
+  /** The server's copy of this player's game. */
+  sim: PlayerSim | null;
+  /** Inputs received for ticks not replayed yet. */
+  queue: LogEntry[];
+  /** Garbage sent to this player that they have not taken yet. */
+  garbage: Map<number, { lines: number; deadline: number }>;
+  /** The last board sent to the opponent. */
+  shown: string;
 }
 
 interface Room {
@@ -38,16 +50,26 @@ interface Room {
   players: Player[];
   running: boolean;
   startedAt: number;
+  garbageId: number;
   timer?: ReturnType<typeof setTimeout>;
+  watch?: ReturnType<typeof setInterval>;
 }
 
-const BOARD_PATTERN = new RegExp(`^[0-8]{${SNAPSHOT_LENGTH}}$`);
-const HOLD_PATTERN = /^[IOTSZJL]?$/;
-const NEXT_PATTERN = new RegExp(`^[IOTSZJL]{0,${NEXT_COUNT}}$`);
-const MAX_ATTACK = 40;
 /** At most CHAT_BURST messages from a player in any CHAT_WINDOW_MS. */
 const CHAT_BURST = 5;
 const CHAT_WINDOW_MS = 5000;
+
+const ticks = (ms: number) => Math.ceil(ms / TICK_MS);
+/** How far ahead of the server's clock a player may claim to be. */
+const AHEAD_TICKS = ticks(1000);
+/** A player this far behind has stalled (or is slowing their game down) and loses. */
+const BEHIND_TICKS = ticks(5000);
+/** Garbage not taken within this time is put on the player's board by the server. */
+const GARBAGE_TICKS = ticks(3000);
+const MAX_INPUTS_PER_TICK = 16;
+const MAX_INPUTS_PER_MESSAGE = 1000;
+const MAX_QUEUED_INPUTS = 5000;
+const WATCH_MS = 500;
 
 export class Lobby {
   private rooms = new Map<string, Room>();
@@ -55,15 +77,20 @@ export class Lobby {
   private readonly countdownMs: number;
   private readonly durationMs: number;
   private readonly graceMs: number;
+  private readonly createSim: (seed: number) => PlayerSim;
 
   constructor(opts: LobbyOptions = {}) {
     this.countdownMs = opts.countdownMs ?? MATCH_COUNTDOWN_MS;
     this.durationMs = opts.durationMs ?? MATCH_DURATION_MS;
-    this.graceMs = opts.graceMs ?? 800;
+    this.graceMs = opts.graceMs ?? 1500;
+    this.createSim = opts.createSim ?? ((seed) => new PlayerSim(seed));
   }
 
   connect(send: (m: ServerMessage) => void): Connection {
-    const player: Player = { send, room: null, ready: false, ko: 0, sent: 0, chatTimes: [] };
+    const player: Player = {
+      send, room: null, ready: false, ko: 0, sent: 0, chatTimes: [],
+      sim: null, queue: [], garbage: new Map(), shown: '',
+    };
     return {
       receive: (message) => this.handle(player, message),
       close: () => this.leave(player),
@@ -88,35 +115,8 @@ export class Lobby {
         this.sendLobby(room);
         if (room.players.length === 2 && room.players.every((o) => o.ready)) this.start(room);
         break;
-      case 'state':
-        if (
-          room.running && foe &&
-          typeof m.board === 'string' && BOARD_PATTERN.test(m.board) &&
-          typeof m.hold === 'string' && HOLD_PATTERN.test(m.hold) &&
-          typeof m.next === 'string' && NEXT_PATTERN.test(m.next)
-        ) {
-          foe.send({
-            t: 'opponent', board: m.board, pending: Number(m.pending) || 0, ko: m.ko === true,
-            hold: m.hold, canHold: m.canHold === true, next: m.next,
-          });
-        }
-        break;
-      case 'attack':
-        if (foe && this.isLive(room) && Number.isInteger(m.lines) && m.lines > 0 && m.lines <= MAX_ATTACK) {
-          p.sent += m.lines;
-          foe.send({ t: 'garbage', lines: m.lines });
-          this.sendScore(room);
-        }
-        break;
-      case 'ko':
-        if (foe && this.isLive(room)) {
-          foe.ko++;
-          this.sendScore(room);
-          if (m.final === true) {
-            this.finish(room, 'topOut', p);
-            this.sendLobby(room);
-          }
-        }
+      case 'input':
+        if (room.running) this.input(room, p, m.upTo, m.actions);
         break;
       case 'chat':
         if (foe && typeof m.text === 'string') this.chat(p, foe, m.text);
@@ -158,7 +158,7 @@ export class Lobby {
     if (!room) {
       // '#' never appears in a sanitised code, so quick rooms cannot be joined by name.
       const key = code || `#${++this.quickId}`;
-      room = { key, quick: !code, players: [], running: false, startedAt: 0 };
+      room = { key, quick: !code, players: [], running: false, startedAt: 0, garbageId: 0 };
       this.rooms.set(key, room);
     }
     p.room = room;
@@ -184,33 +184,155 @@ export class Lobby {
   private start(room: Room): void {
     room.running = true;
     room.startedAt = Date.now();
-    for (const p of room.players) {
-      p.ko = 0;
-      p.sent = 0;
-    }
     // Separate seeds: each player gets a different piece sequence.
     const base = (Math.random() * 0xffffffff) >>> 0;
     room.players.forEach((p, i) => {
       const seed = (base + i * 0x6a09e667) >>> 0;
+      const sim = this.createSim(seed);
+      sim.onEvent = (e) => {
+        if (e.type === 'attack') this.attack(room, p, e.lines);
+        // Lines spent cancelling incoming garbage were still sent by this player.
+        else if (e.type === 'garbageCancelled') this.countSent(room, p, e.lines);
+      };
+      sim.onKnockout = (final) => this.knockout(room, p, final);
+      Object.assign(p, { sim, queue: [], garbage: new Map(), shown: '', ko: 0, sent: 0 });
       p.send({ t: 'start', seed, countdownMs: this.countdownMs, durationMs: this.durationMs });
     });
-    room.timer = setTimeout(
-      () => {
-        this.finish(room, 'time');
-        this.sendLobby(room);
-      },
-      this.countdownMs + this.durationMs + this.graceMs,
-    );
+    for (const p of room.players) this.show(room, p);
+    room.timer = setTimeout(() => this.timeUp(room), this.countdownMs + this.durationMs + this.graceMs);
+    room.watch = setInterval(() => this.dropStalled(room), WATCH_MS);
   }
 
-  /** Attacks and KOs only count once the countdown is over. */
-  private isLive(room: Room): boolean {
-    return room.running && Date.now() - room.startedAt >= this.countdownMs - 250;
+  /** The tick the match clock has reached: negative during the countdown. */
+  private clockTick(room: Room): number {
+    return Math.floor((Date.now() - room.startedAt - this.countdownMs) / TICK_MS);
   }
 
-  /** `loser` is the player who topped out, for reason 'topOut'. */
+  private get finalTick(): number {
+    return Math.floor(this.durationMs / TICK_MS);
+  }
+
+  /** A player reports their inputs and that they have played up to tick `upTo`. */
+  private input(room: Room, p: Player, upTo: unknown, actions: unknown): void {
+    if (!p.sim || !Number.isInteger(upTo) || !Array.isArray(actions)) return;
+    const clock = this.clockTick(room);
+    const allowed = clock < 0 ? 0 : clock + AHEAD_TICKS;
+    for (const a of actions.slice(0, MAX_INPUTS_PER_MESSAGE)) {
+      if (Array.isArray(a) && Number.isInteger(a[0]) && INPUT_CODES.includes(a[1])) p.queue.push(a as LogEntry);
+    }
+    if ((upTo as number) > allowed || p.queue.length > MAX_QUEUED_INPUTS) {
+      this.forfeit(room, p);
+      return;
+    }
+    this.advance(room, p, Math.min(upTo as number, this.finalTick));
+    this.show(room, p);
+  }
+
+  /** Replay a player's game up to (not including) tick `upTo`. */
+  private advance(room: Room, p: Player, upTo: number): void {
+    const sim = p.sim!;
+    while (room.running && sim.tick < upTo && !sim.toppedOut) {
+      const tick = sim.tick;
+      for (const [id, g] of p.garbage) {
+        if (tick < g.deadline) continue;
+        p.garbage.delete(id);
+        sim.takeGarbage(id, g.lines);
+      }
+      let applied = 0;
+      // Inputs for ticks already replayed are too late and are dropped.
+      while (p.queue.length && p.queue[0][0] <= tick) {
+        const entry = p.queue.shift()!;
+        if (entry[0] === tick && applied++ < MAX_INPUTS_PER_TICK) this.apply(p, entry);
+      }
+      sim.step();
+      sim.log.length = 0;
+    }
+  }
+
+  private apply(p: Player, [, code, arg]: LogEntry): void {
+    const sim = p.sim!;
+    switch (code) {
+      case 'L': sim.move(-1, true); break;
+      case 'R': sim.move(1, true); break;
+      case 'CW': sim.rotate(1); break;
+      case 'CCW': sim.rotate(-1); break;
+      case 'HD': sim.hardDrop(); break;
+      case 'HO': sim.hold(); break;
+      case 'S1': sim.softDrop = true; break;
+      case 'S0': sim.softDrop = false; break;
+      case 'RATE': sim.setSoftDropRate(Number(arg)); break;
+      case 'GARBAGE': {
+        // Only garbage the server actually sent counts, and only once.
+        const g = p.garbage.get(Number(arg));
+        if (!g) break;
+        p.garbage.delete(Number(arg));
+        sim.takeGarbage(Number(arg), g.lines);
+        break;
+      }
+    }
+  }
+
+  private attack(room: Room, from: Player, lines: number): void {
+    const to = room.players.find((o) => o !== from);
+    if (!room.running || !to?.sim) return;
+    const id = ++room.garbageId;
+    to.garbage.set(id, { lines, deadline: Math.max(this.clockTick(room), to.sim.tick) + GARBAGE_TICKS });
+    to.send({ t: 'garbage', id, lines });
+    this.countSent(room, from, lines);
+  }
+
+  private countSent(room: Room, p: Player, lines: number): void {
+    if (!room.running || room.players.length < 2) return;
+    p.sent += lines;
+    this.sendScore(room);
+  }
+
+  private knockout(room: Room, p: Player, final: boolean): void {
+    const foe = room.players.find((o) => o !== p);
+    if (!room.running || !foe) return;
+    foe.ko++;
+    this.sendScore(room);
+    if (final) {
+      this.show(room, p);
+      this.finish(room, 'topOut', p);
+      this.sendLobby(room);
+    }
+  }
+
+  /** Send a player's board to their opponent if it has changed. */
+  private show(room: Room, p: Player): void {
+    const foe = room.players.find((o) => o !== p);
+    if (!foe || !p.sim) return;
+    const state = p.sim.boardState();
+    const key = JSON.stringify(state);
+    if (key === p.shown) return;
+    p.shown = key;
+    foe.send({ t: 'opponent', ...state });
+  }
+
+  private timeUp(room: Room): void {
+    // Finish both games; a player whose last inputs never arrived just lets the piece fall.
+    for (const p of [...room.players]) this.advance(room, p, this.finalTick);
+    if (!room.running) return;
+    this.finish(room, 'time');
+    this.sendLobby(room);
+  }
+
+  private dropStalled(room: Room): void {
+    const due = Math.min(this.clockTick(room), this.finalTick);
+    const stalled = room.players.find((p) => p.sim && due - p.sim.tick > BEHIND_TICKS);
+    if (stalled) this.forfeit(room, stalled);
+  }
+
+  private forfeit(room: Room, p: Player): void {
+    this.finish(room, 'outOfSync', p);
+    this.sendLobby(room);
+  }
+
+  /** `loser` is the player who topped out or lost sync. */
   private finish(room: Room, reason: EndReason, loser?: Player): void {
     clearTimeout(room.timer);
+    clearInterval(room.watch);
     room.running = false;
     const [a, b] = room.players;
     for (const p of room.players) {
@@ -218,7 +340,7 @@ export class Lobby {
       const foeKo = foe?.ko ?? 0;
       const foeSent = foe?.sent ?? 0;
       let result: Result = 'win';
-      if (reason === 'topOut') {
+      if (reason === 'topOut' || reason === 'outOfSync') {
         result = p === loser ? 'lose' : 'win';
       } else if (reason === 'time') {
         const diff = p.ko - foeKo || p.sent - foeSent;

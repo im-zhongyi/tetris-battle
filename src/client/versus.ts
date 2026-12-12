@@ -1,16 +1,18 @@
-import { BUFFER, COLS, PIECE_TYPES, ROWS } from '../engine/constants';
-import { Game, type GameEvent } from '../engine/game';
+import { type GameEvent } from '../engine/game';
 import {
-  KO_PAUSE_MS, NEXT_COUNT, SNAPSHOT_LENGTH, WARNING_AT_MS,
+  SNAPSHOT_LENGTH, WARNING_AT_MS,
   type BoardState, type ClientMessage, type ServerMessage,
 } from '../engine/protocol';
+import { PlayerSim, TICK_MS } from '../engine/sim';
 import { playEventSound } from './audioBridge';
 import type { Effects } from './fx';
 import type { Input } from './input';
 import type { MusicPlayer } from './music';
 import type { SoundManager } from './sound';
 
-const STATE_INTERVAL_MS = 66;
+const SEND_INTERVAL_MS = 66;
+/** Inputs per message, which keeps each one within the server's size limit. */
+const SEND_LIMIT = 250;
 const DANGER_REPEAT_MS = 1600;
 const MUSIC_FADE_MS = 4000;
 
@@ -28,13 +30,17 @@ interface Deps {
   softDropRate: number;
 }
 
-/** One 2-minute 1v1 round as seen by this player. */
+/**
+ * One 2-minute 1v1 round as seen by this player. The game here is for immediate response;
+ * the server replays our inputs and its copy decides garbage, K.O.s and the result.
+ */
 export class VersusMatch {
-  readonly game: Game;
+  readonly sim: PlayerSim;
   stage: VersusStage = 'countdown';
   /** Milliseconds since the server said "start" (includes the countdown). */
   clock = 0;
-  koRemaining = 0;
+  /** The player's current soft-drop speed; applied to the game on the next tick. */
+  softDropRate: number;
   score = { ko: 0, opponentKo: 0, sent: 0, opponentSent: 0 };
   opponent: BoardState = {
     board: '0'.repeat(SNAPSHOT_LENGTH), pending: 0, ko: false, hold: '', canHold: true, next: '',
@@ -44,20 +50,30 @@ export class VersusMatch {
   readonly durationMs: number;
 
   private readonly startedAt: number;
-  private last: number;
   private countdownStep = -1;
   private warned = false;
   private lastDanger = -1e9;
-  private lastStateAt = 0;
-  private lastState = '';
+  private lastSentAt = 0;
+  private sentTick = 0;
+  /** Garbage received but not yet put into the game. */
+  private incoming: { id: number; lines: number }[] = [];
 
   constructor(start: StartMessage, private deps: Deps, now: number) {
     this.countdownMs = start.countdownMs;
     this.durationMs = start.durationMs;
-    this.startedAt = this.last = now;
-    this.game = new Game({ seed: start.seed, fixedLevel: true });
-    this.game.softDropRate = deps.softDropRate;
-    this.game.onEvent = (e) => this.onGameEvent(e);
+    this.startedAt = now;
+    this.softDropRate = deps.softDropRate;
+    this.sim = new PlayerSim(start.seed);
+    this.sim.onEvent = (e) => this.onGameEvent(e);
+  }
+
+  get game() {
+    return this.sim.game;
+  }
+
+  /** Milliseconds left of the pause after a K.O. */
+  get koRemaining(): number {
+    return this.sim.koTicks * TICK_MS;
   }
 
   /** Time spent playing, from GO. */
@@ -70,8 +86,6 @@ export class VersusMatch {
   }
 
   tick(now: number): void {
-    const delta = Math.min(now - this.last, 1000);
-    this.last = now;
     if (this.stage === 'ended') return;
     this.clock = now - this.startedAt;
     const { sound, music, input } = this.deps;
@@ -84,8 +98,6 @@ export class VersusMatch {
           sound.play('countdown');
         }
         input.flush();
-        // Lets the opponent see our hold and next pieces before GO.
-        this.sendState(now);
         return;
       }
       this.stage = 'playing';
@@ -102,33 +114,25 @@ export class VersusMatch {
       sound.play('hurryup');
     }
     if (this.remainingMs < MUSIC_FADE_MS) music.fade = this.remainingMs / MUSIC_FADE_MS;
+
+    this.runTo(Math.floor(Math.min(this.elapsedMs, this.durationMs) / TICK_MS));
+
+    // `runTo` may have ended our round with a final knockout.
+    if ((this.stage as VersusStage) === 'toppedOut') {
+      this.sendInputs(now, true);
+      return;
+    }
     if (this.remainingMs <= 0) {
       this.stage = 'timeup';
       music.stop();
-      this.sendState(now, true);
+      this.sendInputs(now, true);
       return;
     }
-
-    if (this.koRemaining > 0) {
-      this.koRemaining -= delta;
-      input.flush();
-      if (this.koRemaining <= 0) {
-        this.koRemaining = 0;
-        this.game.revive();
-      }
-    } else {
-      // Small sub-steps keep the simulation right even if ticks arrive slowly (hidden tab).
-      for (let left = delta; left > 0; left -= 50) {
-        const dt = Math.min(left, 50);
-        input.update(dt, this.game);
-        this.game.update(dt);
-      }
-      if (!this.game.gameOver && this.game.isDanger() && now - this.lastDanger > DANGER_REPEAT_MS) {
-        this.lastDanger = now;
-        sound.play('danger');
-      }
+    if (!this.sim.paused && this.game.isDanger() && now - this.lastDanger > DANGER_REPEAT_MS) {
+      this.lastDanger = now;
+      sound.play('danger');
     }
-    this.sendState(now);
+    this.sendInputs(now);
   }
 
   onMessage(m: ServerMessage): void {
@@ -139,11 +143,7 @@ export class VersusMatch {
         break;
       }
       case 'garbage':
-        // A knocked-out board is about to be reset, so attacks on it are wasted.
-        if (this.stage === 'playing' && this.koRemaining === 0) {
-          this.game.receiveGarbage(m.lines);
-          this.deps.fx.sendLines(true);
-        }
+        if (this.stage === 'playing') this.incoming.push({ id: m.id, lines: m.lines });
         break;
       case 'score':
         if (m.ko > this.score.ko) {
@@ -156,7 +156,6 @@ export class VersusMatch {
         this.stage = 'ended';
         this.result = m;
         this.score = { ko: m.ko, opponentKo: m.opponentKo, sent: m.sent, opponentSent: m.opponentSent };
-        this.koRemaining = 0;
         this.deps.music.stop();
         this.deps.sound.play(
           m.result === 'win' ? 'excellent' : m.result === 'lose' ? 'gameover' : 'matchend',
@@ -169,57 +168,52 @@ export class VersusMatch {
     }
   }
 
+  /** Play every tick up to `target`, catching up in full after a slow frame or a hidden tab. */
+  private runTo(target: number): void {
+    const { sim } = this;
+    const { input, fx } = this.deps;
+    while (this.stage === 'playing' && sim.tick < target) {
+      sim.setSoftDropRate(this.softDropRate);
+      for (const g of this.incoming.splice(0)) {
+        if (!sim.paused) fx.sendLines(true);
+        sim.takeGarbage(g.id, g.lines);
+      }
+      if (sim.paused) input.flush();
+      else input.update(TICK_MS, sim);
+      sim.step();
+    }
+  }
+
   private onGameEvent(e: GameEvent): void {
-    const { sound, fx, send } = this.deps;
+    const { sound, fx } = this.deps;
     fx.onEvent(e);
     if (e.type === 'gameOver') {
       sound.play('died');
-      if (this.game.hasGarbage()) {
-        // K.O.: after a pause the garbage is removed and play continues.
-        this.koRemaining = KO_PAUSE_MS;
-        send({ t: 'ko', final: false });
-      } else {
-        // Nothing to remove: the round is lost.
+      if (this.sim.toppedOut) {
         this.stage = 'toppedOut';
         this.deps.music.stop();
-        this.sendState(this.last, true);
-        send({ t: 'ko', final: true });
       }
       return;
     }
     playEventSound(sound, e);
     // Only the lines left after cancelling incoming garbage are sent.
-    if (e.type === 'attack') {
-      send({ t: 'attack', lines: e.lines });
-      fx.sendLines(false);
-    }
+    if (e.type === 'attack') fx.sendLines(false);
   }
 
-  /** Visible 10x20 board, including the falling piece. */
-  private snapshot(): string {
-    const cells = Array.from(this.game.board.subarray(BUFFER * COLS, ROWS * COLS));
-    const cur = this.game.cur;
-    if (cur && !this.game.gameOver) {
-      const id = PIECE_TYPES.indexOf(cur.type) + 1;
-      for (const [x, y] of this.game.cellsOf(cur)) {
-        if (y >= BUFFER) cells[(y - BUFFER) * COLS + x] = id;
-      }
+  /** Report our inputs and how far we have played. */
+  private sendInputs(now: number, force = false): void {
+    const { sim } = this;
+    if (sim.tick === this.sentTick && !sim.log.length) return;
+    if (!force && now - this.lastSentAt < SEND_INTERVAL_MS) return;
+    this.lastSentAt = now;
+    this.sentTick = sim.tick;
+    const entries = sim.log.splice(0);
+    for (let i = 0; ; i += SEND_LIMIT) {
+      const rest = entries[i + SEND_LIMIT];
+      this.deps.send({
+        t: 'input', upTo: rest ? rest[0] : sim.tick, actions: entries.slice(i, i + SEND_LIMIT),
+      });
+      if (!rest) break;
     }
-    return cells.join('');
-  }
-
-  private sendState(now: number, force = false): void {
-    if (!force && now - this.lastStateAt < STATE_INTERVAL_MS) return;
-    const board = this.snapshot();
-    const pending = this.game.pendingGarbage;
-    const ko = this.koRemaining > 0 || this.stage === 'toppedOut';
-    const hold = this.game.holdPiece ?? '';
-    const canHold = this.game.canHold;
-    const next = this.game.next(NEXT_COUNT).join('');
-    const key = `${board}|${pending}|${ko}|${hold}|${canHold}|${next}`;
-    if (!force && key === this.lastState) return;
-    this.lastState = key;
-    this.lastStateAt = now;
-    this.deps.send({ t: 'state', board, pending, ko, hold, canHold, next });
   }
 }
