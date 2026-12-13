@@ -156,7 +156,7 @@ describe.each([
       return { conn, match: () => match! };
     });
 
-    for (const p of players) p.conn.receive({ t: 'join', room: 'SYNC' });
+    for (const p of players) p.conn.receive({ t: 'join', room: 'SYNC', name: 'P' });
     for (const p of players) p.conn.receive({ t: 'ready' });
 
     for (; now < 130_000; now += 10) {

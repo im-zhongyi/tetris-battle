@@ -9,7 +9,8 @@ npm run dev      # http://127.0.0.1:5173 (single player and 1v1)
 
 ## 1v1
 
-1. Both players open the game and choose **1v1 Battle**.
+1. Both players open the game and choose **1v1 Battle**. Enter your name (required); the browser
+   remembers it (`localStorage`), and it shows above your board and in chat.
 2. Leave the room code empty for a quick match, or both type the same code, then choose
    **Find match** to go to the 1v1 screen.
 3. **Start** becomes available once an opponent is there. Each presses it, and a 3-second

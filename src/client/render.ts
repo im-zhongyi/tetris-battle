@@ -25,6 +25,8 @@ export interface View {
   note?: string;
   /** Set while phase is 'versus'. */
   versus?: VersusMatch | null;
+  /** 1v1 player names; '' shows YOU or OPPONENT. */
+  names?: { you: string; opponent: string };
 }
 
 const BOARD_W = COLS * CELL;
@@ -93,7 +95,7 @@ export class Renderer {
 
     const g = v.game;
     if (v.phase === 'room') {
-      this.drawRoom(v.now);
+      this.drawRoom(v);
     } else if (!g || v.phase === 'menu' || v.phase === 'lobby') {
       this.drawEmptyBoard(v.now);
     } else if (v.versus) {
@@ -265,9 +267,11 @@ export class Renderer {
     // Local player.
     this.drawBoard(v);
     this.sidePanels(MINE, g.holdPiece, g.canHold, g.next(5), m.score.ko, m.score.sent);
-    this.heading('YOU', MINE.boardX + BOARD_W / 2);
+    this.heading(v.names?.you || 'YOU', MINE.boardX + BOARD_W / 2);
 
-    this.drawOpponentSide(m.opponent, m.score.opponentKo, m.score.opponentSent, v.now);
+    this.drawOpponentSide(
+      m.opponent, m.score.opponentKo, m.score.opponentSent, v.now, v.names?.opponent,
+    );
 
     const hurry = m.stage === 'playing' && m.remainingMs <= m.durationMs - WARNING_AT_MS;
     this.drawTimer(m.remainingMs, hurry, v.now);
@@ -350,11 +354,12 @@ export class Renderer {
   }
 
   /** The 1v1 page while waiting to start: both sides empty. */
-  private drawRoom(now: number): void {
+  private drawRoom(v: View): void {
+    const { now } = v;
     this.drawSnapshotBoard(MINE.boardX, EMPTY_SIDE, now);
     this.sidePanels(MINE, null, true, [], 0, 0);
-    this.heading('YOU', MINE.boardX + BOARD_W / 2);
-    this.drawOpponentSide(EMPTY_SIDE, 0, 0, now);
+    this.heading(v.names?.you || 'YOU', MINE.boardX + BOARD_W / 2);
+    this.drawOpponentSide(EMPTY_SIDE, 0, 0, now, v.names?.opponent);
     this.drawTimer(MATCH_DURATION_MS, false, now);
   }
 
@@ -370,7 +375,9 @@ export class Renderer {
   }
 
   /** The opponent's side: the same pieces of UI as ours, scaled down. */
-  private drawOpponentSide(o: BoardState, ko: number, sent: number, now: number): void {
+  private drawOpponentSide(
+    o: BoardState, ko: number, sent: number, now: number, name?: string,
+  ): void {
     const { ctx } = this;
     ctx.save();
     ctx.translate(THEIRS_X, THEIRS_Y);
@@ -379,7 +386,7 @@ export class Renderer {
     this.sidePanels(
       THEIRS, (o.hold || null) as PieceType | null, o.canHold, [...o.next] as PieceType[], ko, sent,
     );
-    this.heading('OPPONENT', THEIRS.boardX + BOARD_W / 2);
+    this.heading(name || 'OPPONENT', THEIRS.boardX + BOARD_W / 2);
     ctx.restore();
   }
 
@@ -389,7 +396,7 @@ export class Renderer {
     ctx.fillStyle = '#e0e7ff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(text, x, VS_Y - 22);
+    this.fitText(text, x, VS_Y - 22, BOARD_W, 20, 900); // shrinks a long name to fit
   }
 
   /** One side's battle stats: K.O.s it has scored and lines it has sent. */

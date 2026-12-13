@@ -25,8 +25,8 @@ function match(pieces?: PieceType[]) {
   });
   const a = client(lobby);
   const b = client(lobby);
-  a.conn.receive({ t: 'join', room: '' });
-  b.conn.receive({ t: 'join', room: '' });
+  a.conn.receive({ t: 'join', room: '', name: 'P' });
+  b.conn.receive({ t: 'join', room: '', name: 'P' });
   a.conn.receive({ t: 'ready' });
   b.conn.receive({ t: 'ready' });
   const started = Date.now();
@@ -70,9 +70,9 @@ describe('lobby', () => {
     const lobby = new Lobby();
     const a = client(lobby);
     const b = client(lobby);
-    a.conn.receive({ t: 'join', room: 'abc' });
+    a.conn.receive({ t: 'join', room: 'abc', name: 'P' });
     a.conn.receive({ t: 'ready' });
-    b.conn.receive({ t: 'join', room: 'ABC' });
+    b.conn.receive({ t: 'join', room: 'ABC', name: 'P' });
     expect(b.last('lobby')).toMatchObject({ players: 2, opponentReady: true, youReady: false });
     expect(a.last('start')).toBeUndefined();
     b.conn.receive({ t: 'ready' });
@@ -82,10 +82,34 @@ describe('lobby', () => {
     expect(a.last('opponent')!.next).toHaveLength(5);
   });
 
+  it('tells each player the other name, cleaned and shortened', () => {
+    const lobby = new Lobby();
+    const a = client(lobby);
+    const b = client(lobby);
+    a.conn.receive({ t: 'join', room: 'N', name: '  Alex\nTan  ' });
+    expect(a.last('lobby')!.opponentName).toBe('');
+    b.conn.receive({ t: 'join', room: 'N', name: 'x'.repeat(40) });
+    expect(a.last('lobby')!.opponentName).toBe('x'.repeat(16));
+    expect(b.last('lobby')!.opponentName).toBe('Alex Tan');
+  });
+
+  it('does not let anyone into a room without a name', () => {
+    const lobby = new Lobby();
+    const a = client(lobby);
+    for (const name of [undefined, 42, '', '   ', '\u200B\u200B', '\u202E']) {
+      a.conn.receive({ t: 'join', room: 'N', name });
+      expect(a.last('error')!.message).toContain('name');
+      a.inbox.length = 0;
+    }
+    a.conn.receive({ t: 'join', room: 'N', name: '\u5C0F\u660E' });
+    expect(a.last('joined')).toBeDefined();
+    expect(a.last('error')).toBeUndefined();
+  });
+
   it('rejects a third player in a room', () => {
     const lobby = new Lobby();
     const [a, b, c] = [client(lobby), client(lobby), client(lobby)];
-    for (const p of [a, b, c]) p.conn.receive({ t: 'join', room: 'FULL' });
+    for (const p of [a, b, c]) p.conn.receive({ t: 'join', room: 'FULL', name: 'P' });
     expect(c.last('error')!.message).toContain('full');
   });
 
@@ -93,27 +117,27 @@ describe('lobby', () => {
     const lobby = new Lobby();
     const a = client(lobby);
     const b = client(lobby);
-    a.conn.receive({ t: 'join', room: '' });
-    b.conn.receive({ t: 'join', room: '' });
+    a.conn.receive({ t: 'join', room: '', name: 'P' });
+    b.conn.receive({ t: 'join', room: '', name: 'P' });
     a.conn.receive({ t: 'ready' });
     b.conn.receive({ t: 'ready' });
     b.conn.close();
     expect(a.last('end')).toMatchObject({ result: 'win', reason: 'opponentLeft' });
     expect(a.last('lobby')).toMatchObject({ players: 1, youReady: false });
     const c = client(lobby);
-    c.conn.receive({ t: 'join', room: '' });
+    c.conn.receive({ t: 'join', room: '', name: 'P' });
     expect(a.last('lobby')!.players).toBe(2);
   });
 
   it('forgets a Start press when that opponent leaves', () => {
     const lobby = new Lobby();
     const [a, b, c] = [client(lobby), client(lobby), client(lobby)];
-    a.conn.receive({ t: 'join', room: 'R' });
-    b.conn.receive({ t: 'join', room: 'R' });
+    a.conn.receive({ t: 'join', room: 'R', name: 'P' });
+    b.conn.receive({ t: 'join', room: 'R', name: 'P' });
     a.conn.receive({ t: 'ready' });
     b.conn.close();
     expect(a.last('lobby')).toMatchObject({ players: 1, youReady: false });
-    c.conn.receive({ t: 'join', room: 'R' });
+    c.conn.receive({ t: 'join', room: 'R', name: 'P' });
     c.conn.receive({ t: 'ready' });
     expect(a.last('start')).toBeUndefined();
   });
@@ -275,10 +299,10 @@ describe('chat', () => {
     const lobby = new Lobby();
     const a = client(lobby);
     const b = client(lobby);
-    a.conn.receive({ t: 'join', room: 'CHAT' });
+    a.conn.receive({ t: 'join', room: 'CHAT', name: 'P' });
     a.conn.receive({ t: 'chat', text: 'anyone?' });
     expect(a.last('chat')).toBeUndefined(); // nobody to hear it
-    b.conn.receive({ t: 'join', room: 'CHAT' });
+    b.conn.receive({ t: 'join', room: 'CHAT', name: 'P' });
     a.conn.receive({ t: 'chat', text: '  hi\n‮there\u0007 ' });
     expect(a.last('chat')).toEqual({ t: 'chat', from: 'you', text: 'hi there' });
     expect(b.last('chat')).toEqual({ t: 'chat', from: 'opponent', text: 'hi there' });

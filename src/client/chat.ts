@@ -3,7 +3,6 @@ import { chatText, type ServerMessage } from '../engine/protocol';
 const MAX_LINES = 50;
 
 type ChatMessage = Extract<ServerMessage, { t: 'chat' }>;
-const NAMES = { you: 'You', opponent: 'Opponent' } as const;
 
 /** 1v1 text chat: a message log and an input, under the opponent's board. */
 export class ChatBox {
@@ -11,6 +10,8 @@ export class ChatBox {
   private readonly log = document.getElementById('chat-log') as HTMLElement;
   private readonly input = document.getElementById('chat-input') as HTMLInputElement;
   private hasOpponent = false;
+  /** Labels for chat lines: the players' names, or You and Opponent. */
+  private names = { you: 'You', opponent: 'Opponent' };
 
   onSend: (text: string) => void = () => {};
   /** While true, sending a message hands the keyboard straight back to the game. */
@@ -53,10 +54,15 @@ export class ChatBox {
     this.updateHint();
   }
 
+  setNames(you: string, opponent: string): void {
+    this.names = { you: you || 'You', opponent: opponent || 'Opponent' };
+  }
+
   setOpponent(present: boolean): void {
     if (present === this.hasOpponent) return;
     this.hasOpponent = present;
-    this.line('system', present ? 'Opponent is here. Say hello!' : 'Opponent left the room.');
+    const who = this.names.opponent;
+    this.line('system', present ? `${who} is here. Say hello!` : `${who} left the room.`);
     if (!present) this.input.blur();
     this.updateHint();
   }
@@ -90,7 +96,7 @@ export class ChatBox {
     row.className = `chat-line ${from}`;
     if (from !== 'system') {
       const who = document.createElement('b');
-      who.textContent = `${NAMES[from]}: `;
+      who.textContent = `${this.names[from]}: `;
       row.append(who);
     }
     // Always plain text: messages come from the other player.

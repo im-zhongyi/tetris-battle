@@ -5,7 +5,7 @@ import { Effects } from './fx';
 import { Input, type MetaAction } from './input';
 import { MusicPlayer } from './music';
 import { MatchSocket } from './net';
-import { roomCode, type ServerMessage } from '../engine/protocol';
+import { playerName, roomCode, type ServerMessage } from '../engine/protocol';
 import { Renderer, type Phase } from './render';
 import { loadSettings, saveSettings } from './settings';
 import { SOUND_NAMES, SoundManager } from './sound';
@@ -16,6 +16,7 @@ const GO_MS = 600;
 const DANGER_REPEAT_MS = 1600;
 const BEST_KEY = 'tetris-battle.best';
 const VOLUME_KEY = 'tetris-battle.volume';
+const NAME_KEY = 'tetris-battle.username';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('game');
@@ -29,6 +30,7 @@ const versusBtn = $<HTMLButtonElement>('versus');
 const lobby = $<HTMLDivElement>('lobby');
 const joinForm = $<HTMLFormElement>('join-form');
 const roomInput = $<HTMLInputElement>('room');
+const nameInput = $<HTMLInputElement>('username');
 const statusEl = $<HTMLDivElement>('status');
 // Start / Leave controls on the 1v1 page, before a round and between rounds.
 const matchControls = $<HTMLDivElement>('match-controls');
@@ -253,6 +255,18 @@ function togglePause(): void {
 const socket = new MatchSocket();
 let match: VersusMatch | null = null;
 let joinedRoom = '';
+/** Names shown above the boards and in chat; '' falls back to You and Opponent. */
+const names = { you: '', opponent: '' };
+
+/** Tidy the name box and remember the name for next time. */
+function saveName(): string {
+  const name = playerName(nameInput.value);
+  nameInput.value = name;
+  store(NAME_KEY, name);
+  return name;
+}
+nameInput.value = playerName(store(NAME_KEY) ?? '');
+nameInput.addEventListener('change', saveName);
 
 const chat = new ChatBox();
 chat.onSend = (text) => {
@@ -297,6 +311,8 @@ function showRoom(room: string): void {
   game = null;
   fx.reset();
   chat.reset();
+  names.opponent = '';
+  chat.setNames(names.you, '');
   chat.show();
   setLayout(true);
   lobby.hidden = true;
@@ -328,6 +344,9 @@ function pressStart(): void {
 
 function onLobby(msg: Extract<ServerMessage, { t: 'lobby' }>): void {
   const alone = msg.players < 2;
+  // After a round, keep the departed opponent's name beside their final board.
+  if (!alone || !match) names.opponent = msg.opponentName;
+  if (!alone) chat.setNames(names.you, names.opponent);
   chat.setOpponent(!alone);
   // The controls only matter before a round and between rounds.
   if (match && match.stage !== 'ended') return;
@@ -408,12 +427,19 @@ versusBtn.addEventListener('click', () => {
 joinForm.addEventListener('submit', (e) => {
   e.preventDefault();
   sound.unlock();
+  names.you = saveName();
+  if (!names.you) {
+    statusEl.textContent = 'Enter your name to find a match.';
+    nameInput.focus();
+    return;
+  }
   sound.play('decide');
   const room = roomCode(roomInput.value);
   roomInput.blur();
+  nameInput.blur();
   statusEl.textContent = 'Connecting…';
   socket.connect().then(
-    () => socket.send({ t: 'join', room }),
+    () => socket.send({ t: 'join', room, name: names.you }),
     (err: Error) => showLobby(err.message),
   );
 });
@@ -520,7 +546,7 @@ function step(now: number): void {
 function frame(): void {
   const now = performance.now();
   step(now);
-  renderer.draw({ game, fx, phase, now, note, versus: match });
+  renderer.draw({ game, fx, phase, now, note, versus: match, names });
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

@@ -5,7 +5,7 @@
  * K.O.s, the board the opponent sees and the result.
  */
 import {
-  MATCH_COUNTDOWN_MS, MATCH_DURATION_MS, chatText, roomCode,
+  MATCH_COUNTDOWN_MS, MATCH_DURATION_MS, chatText, playerName, roomCode,
   type ClientMessage, type EndReason, type Result, type ServerMessage,
 } from '../src/engine/protocol.ts';
 import { INPUT_CODES, PlayerSim, TICK_MS, type LogEntry } from '../src/engine/sim.ts';
@@ -28,6 +28,8 @@ interface Player {
   send: (m: ServerMessage) => void;
   room: Room | null;
   ready: boolean;
+  /** Cleaned display name. */
+  name: string;
   /** Knockouts this player has scored. */
   ko: number;
   /** Garbage lines this player has sent, including any used up cancelling incoming ones. */
@@ -88,7 +90,7 @@ export class Lobby {
 
   connect(send: (m: ServerMessage) => void): Connection {
     const player: Player = {
-      send, room: null, ready: false, ko: 0, sent: 0, chatTimes: [],
+      send, room: null, ready: false, name: '', ko: 0, sent: 0, chatTimes: [],
       sim: null, queue: [], garbage: new Map(), shown: '',
     };
     return {
@@ -101,6 +103,13 @@ export class Lobby {
     if (typeof raw !== 'object' || raw === null) return;
     const m = raw as ClientMessage;
     if (m.t === 'join') {
+      // Checked here as well as in the browser, which anyone can modify.
+      const name = playerName(typeof m.name === 'string' ? m.name : '');
+      if (!name) {
+        p.send({ t: 'error', message: 'Enter your name to play 1v1.' });
+        return;
+      }
+      p.name = name;
       this.join(p, typeof m.room === 'string' ? m.room : '');
       return;
     }
@@ -354,7 +363,10 @@ export class Lobby {
   private sendLobby(room: Room): void {
     for (const p of room.players) {
       const foe = room.players.find((o) => o !== p);
-      p.send({ t: 'lobby', players: room.players.length, youReady: p.ready, opponentReady: foe?.ready ?? false });
+      p.send({
+        t: 'lobby', players: room.players.length, youReady: p.ready,
+        opponentReady: foe?.ready ?? false, opponentName: foe?.name ?? '',
+      });
     }
   }
 

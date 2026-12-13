@@ -36,6 +36,8 @@
       }
       #menu[hidden], #lobby[hidden], #match-controls[hidden], #chat[hidden] { display: none; }
       #join-form { display: flex; flex-direction: column; gap: 1.2cqw; width: 34cqw; }
+      /* Names keep the capitals the player typed, unlike room codes. */
+      #join-form #username { text-transform: none; }
       input[type="text"] {
         font: inherit;
         font-size: 2cqw;
@@ -229,6 +231,7 @@
         <h1>1V1 BATTLE</h1>
         <p class="sub">2 MINUTES · MOST K.O.s WINS</p>
         <form id="join-form" autocomplete="off">
+          <input id="username" type="text" maxlength="16" placeholder="YOUR NAME (REQUIRED)" aria-label="Your name" aria-required="true" />
           <input id="room" type="text" maxlength="12" placeholder="ROOM CODE (OPTIONAL)" />
           <button type="submit">Find match</button>
         </form>

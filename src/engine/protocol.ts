@@ -9,6 +9,7 @@ export const WARNING_AT_MS = 90_000;
 export const KO_PAUSE_MS = 1500;
 
 export const CHAT_MAX_LENGTH = 120;
+export const NAME_MAX_LENGTH = 16;
 
 export const SNAPSHOT_LENGTH = 200; // 10 x 20 visible cells, one digit each
 export const WS_PATH = '/ws';
@@ -36,8 +37,8 @@ export interface BoardState {
 export const NEXT_COUNT = 5;
 
 export type ClientMessage =
-  /** Empty room = quick match with whoever is waiting. */
-  | { t: 'join'; room: string }
+  /** Empty room = quick match with whoever is waiting. The name is shown to the opponent. */
+  | { t: 'join'; room: string; name: string }
   /** The player pressed Start. */
   | { t: 'ready' }
   /** The sender has played up to (not including) tick `upTo`, with these inputs. */
@@ -47,7 +48,8 @@ export type ClientMessage =
 
 export type ServerMessage =
   | { t: 'joined'; room: string }
-  | { t: 'lobby'; players: number; youReady: boolean; opponentReady: boolean }
+  /** `opponentName` is '' when there is no opponent. */
+  | { t: 'lobby'; players: number; youReady: boolean; opponentReady: boolean; opponentName: string }
   /** Each player gets their own seed, so their piece sequences differ. */
   | { t: 'start'; seed: number; countdownMs: number; durationMs: number }
   | ({ t: 'opponent' } & BoardState)
@@ -70,11 +72,24 @@ export type ServerMessage =
 
 /** One line of plain text: no control or direction-override characters, limited length. */
 export function chatText(raw: string): string {
+  return oneLine(raw, CHAT_MAX_LENGTH);
+}
+
+/**
+ * A player's chosen name, cleaned the same way as chat. '' means it is not usable: it needs at
+ * least one visible character, not only spaces or invisible ones.
+ */
+export function playerName(raw: string): string {
+  const name = oneLine(raw, NAME_MAX_LENGTH);
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name) ? name : '';
+}
+
+function oneLine(raw: string, maxLength: number): string {
   const flat = raw
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return Array.from(flat).slice(0, CHAT_MAX_LENGTH).join('').trim();
+  return Array.from(flat).slice(0, maxLength).join('').trim();
 }
 
 export function roomCode(raw: string): string {
