@@ -27,6 +27,8 @@ export interface View {
   versus?: VersusMatch | null;
   /** 1v1 player names; '' shows YOU or OPPONENT. */
   names?: { you: string; opponent: string };
+  /** On a touch device, so on-screen text should not name keys. */
+  touch?: boolean;
 }
 
 const BOARD_W = COLS * CELL;
@@ -44,6 +46,18 @@ const MINE = vsSide(14);
 const THEIRS = vsSide(0);
 const THEIRS_X = 608;
 const THEIRS_Y = (VS_Y - 8) * (1 - OPPONENT_SCALE);
+/**
+ * 'wide' is the desktop (and sideways phone) arrangement. 'tall' is for upright phones: one
+ * large board, with the opponent's board small beside it in 1v1.
+ */
+export type Layout = 'wide-single' | 'wide-versus' | 'tall-single' | 'tall-versus';
+
+// Upright phone layouts, in canvas units that match CSS pixels on a 375-wide screen.
+// `scale` shrinks the 300 x 600 board drawing to fit.
+const TALL_W = 375;
+const TALL_VERSUS = { height: 524, boardX: 75, boardY: 62, scale: 0.75, rivalX: 311, rivalY: 246, rivalScale: 0.2 };
+const TALL_SINGLE = { height: 586, boardX: 56, boardY: 50, scale: 0.88 };
+
 /** A side with nothing on it yet. */
 const EMPTY_SIDE: BoardState = { board: '', pending: 0, ko: false, hold: '', canHold: true, next: '' };
 
@@ -60,6 +74,15 @@ const SEND_SPARK_MS = 220;
 
 const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
 
+/** Where the send-line effect starts and lands, and how large to draw it. */
+interface SendEnds {
+  mine: (fromY: number) => { x: number; y: number };
+  myMeter: { x: number; y: number };
+  theirs: { x: number; y: number };
+  theirMeter: { x: number; y: number };
+  size: number;
+}
+
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private sprites: Sprites;
@@ -67,19 +90,25 @@ export class Renderer {
   private bx = SINGLE.boardX;
   private by = SINGLE.boardY;
   private viewH = VIEW_H;
+  private layout: Layout = 'wide-single';
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.sprites = buildSprites();
     this.ctx = canvas.getContext('2d')!;
-    this.setLayout(false);
+    this.setLayout('wide-single');
   }
 
-  /** Resize the canvas for single player or 1v1; returns the logical size. */
-  setLayout(versus: boolean): { width: number; height: number } {
-    const width = versus ? VIEW_W_VERSUS : VIEW_W;
-    const height = versus ? VIEW_H_VERSUS : VIEW_H;
-    this.bx = versus ? MINE.boardX : SINGLE.boardX;
-    this.by = versus ? VS_Y : SINGLE.boardY;
+  /** Resize the canvas for a layout; returns the logical size. */
+  setLayout(layout: Layout): { width: number; height: number } {
+    this.layout = layout;
+    const [width, height] = {
+      'wide-single': [VIEW_W, VIEW_H],
+      'wide-versus': [VIEW_W_VERSUS, VIEW_H_VERSUS],
+      'tall-single': [TALL_W, TALL_SINGLE.height],
+      'tall-versus': [TALL_W, TALL_VERSUS.height],
+    }[layout];
+    this.bx = layout === 'wide-versus' ? MINE.boardX : SINGLE.boardX;
+    this.by = layout === 'wide-versus' ? VS_Y : SINGLE.boardY;
     this.viewH = height;
     this.canvas.width = Math.round(width * this.sprites.dpr);
     this.canvas.height = Math.round(height * this.sprites.dpr);
@@ -94,7 +123,11 @@ export class Renderer {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const g = v.game;
-    if (v.phase === 'room') {
+    if (this.layout === 'tall-versus') {
+      this.drawTallVersus(v);
+    } else if (this.layout === 'tall-single') {
+      if (g) this.drawTallSingle(v, g);
+    } else if (v.phase === 'room') {
       this.drawRoom(v);
     } else if (!g || v.phase === 'menu' || v.phase === 'lobby') {
       this.drawEmptyBoard(v.now);
@@ -276,7 +309,13 @@ export class Renderer {
     const hurry = m.stage === 'playing' && m.remainingMs <= m.durationMs - WARNING_AT_MS;
     this.drawTimer(m.remainingMs, hurry, v.now);
     this.drawPopups(v.fx, MINE.holdX + 2, VS_Y + 280, VS_HOLD_W - 2);
-    this.drawSends(v.fx.sends);
+    this.drawSends(v.fx.sends, {
+      mine: (fromY) => ({ x: MINE.boardX + BOARD_W / 2, y: VS_Y + fromY }),
+      myMeter: { x: MINE.boardX - 14, y: VS_Y + BOARD_H - 40 },
+      theirs: theirPoint(THEIRS.boardX + BOARD_W / 2, VS_Y + BOARD_H / 2),
+      theirMeter: theirPoint(THEIRS.boardX - 14, VS_Y + BOARD_H - 40),
+      size: 1,
+    });
     this.drawVersusOverlay(m);
   }
 
@@ -284,10 +323,10 @@ export class Renderer {
    * Lines being sent: hollow squares burst from the sender's board, arc across in a chain
    * and spark at the bottom of the receiver's garbage meter.
    */
-  private drawSends(sends: LineSend[]): void {
+  private drawSends(sends: LineSend[], ends: SendEnds): void {
     if (!sends.length) return;
     const { ctx } = this;
-    const meterY = VS_Y + BOARD_H - 40;
+    const z = ends.size;
     ctx.save();
     ctx.strokeStyle = '#4fe3ff';
     ctx.shadowColor = '#06b6d4';
@@ -295,21 +334,17 @@ export class Renderer {
     ctx.lineJoin = 'round';
 
     for (const s of sends) {
-      const from = s.incoming
-        ? theirPoint(THEIRS.boardX + BOARD_W / 2, VS_Y + BOARD_H / 2)
-        : { x: MINE.boardX + BOARD_W / 2, y: VS_Y + s.fromY };
-      const to = s.incoming
-        ? { x: MINE.boardX - 14, y: meterY }
-        : theirPoint(THEIRS.boardX - 14, meterY);
+      const from = s.incoming ? ends.theirs : ends.mine(s.fromY);
+      const to = s.incoming ? ends.myMeter : ends.theirMeter;
       // Quadratic curve with its control point above both ends.
-      const ctrl = { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - 240 };
+      const ctrl = { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - 240 * z };
 
       if (s.age < SEND_BURST_MS) {
         const k = s.age / SEND_BURST_MS;
         ctx.globalAlpha = 1 - k;
         for (let i = 0; i < 5; i++) {
           const a = (i / 5) * Math.PI * 2 + k * 2;
-          this.hollowSquare(from.x + Math.cos(a) * 44 * k, from.y + Math.sin(a) * 44 * k, 16 + 14 * k, a);
+          this.hollowSquare(from.x + Math.cos(a) * 44 * k * z, from.y + Math.sin(a) * 44 * k * z, (16 + 14 * k) * z, a);
         }
       }
 
@@ -321,7 +356,7 @@ export class Renderer {
         this.hollowSquare(
           u * u * from.x + 2 * u * t * ctrl.x + t * t * to.x,
           u * u * from.y + 2 * u * t * ctrl.y + t * t * to.y,
-          17 - i * 1.3,
+          (17 - i * 1.3) * z,
           s.age / 110 + i * 0.6,
         );
       }
@@ -334,8 +369,8 @@ export class Renderer {
         ctx.beginPath();
         for (let i = 0; i < 8; i++) {
           const a = (i / 8) * Math.PI * 2;
-          ctx.moveTo(to.x + Math.cos(a) * (5 + 20 * k), to.y + Math.sin(a) * (5 + 20 * k));
-          ctx.lineTo(to.x + Math.cos(a) * (13 + 30 * k), to.y + Math.sin(a) * (13 + 30 * k));
+          ctx.moveTo(to.x + Math.cos(a) * (5 + 20 * k) * z, to.y + Math.sin(a) * (5 + 20 * k) * z);
+          ctx.lineTo(to.x + Math.cos(a) * (13 + 30 * k) * z, to.y + Math.sin(a) * (13 + 30 * k) * z);
         }
         ctx.stroke();
       }
@@ -351,6 +386,119 @@ export class Renderer {
     ctx.lineWidth = 3;
     ctx.strokeRect(-size / 2, -size / 2, size, size);
     ctx.restore();
+  }
+
+  // ------------------------------------------------------------ upright phones
+
+  /**
+   * Draw the local board at (x, y), scaled. The drawing inside works in board coordinates,
+   * so the board's effects and overlays need no changes.
+   */
+  private onBoardAt(x: number, y: number, scale: number, draw: () => void): void {
+    const { ctx, bx, by } = this;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    this.bx = 0;
+    this.by = 0;
+    draw();
+    this.bx = bx;
+    this.by = by;
+    ctx.restore();
+  }
+
+  /** A snapshot board (the opponent's, or an empty one) at (x, y), scaled. */
+  private snapshotAt(x: number, y: number, scale: number, state: BoardState, now: number): void {
+    const { ctx } = this;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.translate(0, -VS_Y);
+    this.drawSnapshotBoard(0, state, now);
+    ctx.restore();
+  }
+
+  private holdBox(x: number, y: number, w: number, h: number, type: PieceType | null, canHold: boolean): void {
+    this.panel(x, y, w, h);
+    this.label('HOLD', x + w / 2, y + 16, 'center');
+    if (type) this.mini(type, x + w / 2, y + h / 2 + 9, Math.floor((w - 6) / 4), canHold ? 1 : 0.35);
+  }
+
+  private nextBox(x: number, y: number, w: number, next: PieceType[], size: number, gap: number): void {
+    this.panel(x, y, w, 26 + next.length * gap);
+    this.label('NEXT', x + w / 2, y + 16, 'center');
+    next.forEach((t, i) => this.mini(t, x + w / 2, y + 26 + gap / 2 + i * gap, size));
+  }
+
+  private statBox(x: number, y: number, w: number, name: string, value: number, color: string): void {
+    const { ctx } = this;
+    this.panel(x, y, w, 50);
+    this.label(name, x + w / 2, y + 17, 'center');
+    ctx.font = `900 22px ${FONT}`;
+    ctx.fillStyle = color;
+    ctx.fillText(String(value), x + w / 2, y + 41);
+  }
+
+  /** 1v1 on an upright phone, before, during and after a round. */
+  private drawTallVersus(v: View): void {
+    const { ctx } = this;
+    const t = TALL_VERSUS;
+    const m = v.versus ?? null;
+    const me = m ? m.game : null;
+    const rival = m ? m.opponent : EMPTY_SIDE;
+
+    if (m) this.onBoardAt(t.boardX, t.boardY, t.scale, () => this.drawBoard(v));
+    else this.snapshotAt(t.boardX, t.boardY, t.scale, EMPTY_SIDE, v.now);
+
+    // Left of the board: hold and our own stats.
+    this.holdBox(6, t.boardY - 6, 52, 62, me?.holdPiece ?? null, me?.canHold ?? true);
+    this.statBox(6, t.boardY + 62, 52, 'K.O.', m?.score.ko ?? 0, '#fde047');
+    this.statBox(6, t.boardY + 118, 52, 'SENT', m?.score.sent ?? 0, '#86efac');
+
+    // Right of the board: next pieces, then the opponent in miniature.
+    this.nextBox(312, t.boardY - 6, 58, me ? me.next(3) : [], 9, 40);
+    ctx.fillStyle = '#e0e7ff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    this.fitText(v.names?.opponent || 'RIVAL', 341, t.rivalY - 10, 64, 12, 800);
+    this.snapshotAt(t.rivalX, t.rivalY, t.rivalScale, rival, v.now);
+    this.statBox(312, t.rivalY + 130, 58, 'K.O.', m?.score.opponentKo ?? 0, '#fde047');
+
+    const remaining = m ? m.remainingMs : MATCH_DURATION_MS;
+    const hurry = !!m && m.stage === 'playing' && m.remainingMs <= m.durationMs - WARNING_AT_MS;
+    this.drawTimer(remaining, hurry, v.now);
+    if (!m) return;
+
+    this.drawPopups(v.fx, t.boardX + 8, t.boardY + 40, BOARD_W * t.scale - 16);
+    const onMine = (x: number, y: number) => ({ x: t.boardX + x * t.scale, y: t.boardY + y * t.scale });
+    const onTheirs = (x: number, y: number) => ({ x: t.rivalX + x * t.rivalScale, y: t.rivalY + y * t.rivalScale });
+    this.drawSends(v.fx.sends, {
+      mine: (fromY) => onMine(BOARD_W / 2, fromY),
+      myMeter: onMine(-14, BOARD_H - 40),
+      theirs: onTheirs(BOARD_W / 2, BOARD_H / 2),
+      theirMeter: onTheirs(-14, BOARD_H - 40),
+      size: 0.65,
+    });
+    this.onBoardAt(t.boardX, t.boardY, t.scale, () => this.drawVersusOverlay(m));
+  }
+
+  /** Single player on an upright phone. */
+  private drawTallSingle(v: View, g: Game): void {
+    const { ctx } = this;
+    const t = TALL_SINGLE;
+    this.onBoardAt(t.boardX, t.boardY, t.scale, () => this.drawBoard(v));
+    this.holdBox(2, t.boardY - 6, 36, 62, g.holdPiece, g.canHold);
+    this.nextBox(330, t.boardY - 6, 43, g.next(5), 8, 34);
+
+    // Score line between the settings and pause buttons.
+    this.panel(50, 8, 275, 34);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    this.fitText(`Score ${g.score.toLocaleString()}  ·  Lines ${g.lines}  ·  Lv ${g.level}`, 187, 30, 259, 14, 800);
+
+    this.drawPopups(v.fx, t.boardX + 8, t.boardY + 40, BOARD_W * t.scale - 16);
+    this.onBoardAt(t.boardX, t.boardY, t.scale, () => this.drawOverlay(v));
   }
 
   /** The 1v1 page while waiting to start: both sides empty. */
@@ -416,15 +564,17 @@ export class Renderer {
 
   private drawTimer(remainingMs: number, hurry: boolean, now: number): void {
     const { ctx } = this;
-    // Centred in the gap between the two sides, not on the canvas.
-    const cx = THEIRS_X - 12;
-    this.panel(cx - 76, 10, 152, 54);
+    const tall = this.layout === 'tall-versus';
+    // Wide: centred in the gap between the two sides. Tall: above our board.
+    const cx = tall ? TALL_VERSUS.boardX + (BOARD_W * TALL_VERSUS.scale) / 2 : THEIRS_X - 12;
+    if (tall) this.panel(cx - 46, 8, 92, 38);
+    else this.panel(cx - 76, 10, 152, 54);
     const secs = Math.ceil(remainingMs / 1000);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `900 38px ${FONT}`;
+    ctx.font = `900 ${tall ? 26 : 38}px ${FONT}`;
     ctx.fillStyle = hurry ? (Math.sin(now / 120) > 0 ? '#f87171' : '#fecaca') : '#f8fafc';
-    ctx.fillText(`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, cx, 39);
+    ctx.fillText(`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, cx, tall ? 28 : 39);
     ctx.textBaseline = 'alphabetic';
   }
 
@@ -814,9 +964,13 @@ export class Renderer {
       ctx.fillText('PAUSED', cx, cy - 30);
       ctx.fillStyle = '#cbd5e1';
       ctx.font = `600 15px ${FONT}`;
-      ctx.fillText('P / Esc  resume', cx, cy + 14);
-      ctx.fillText('R  restart', cx, cy + 38);
-      ctx.fillText('Q  main menu', cx, cy + 62);
+      if (v.touch) {
+        ctx.fillText('Use the buttons below', cx, cy + 14);
+      } else {
+        ctx.fillText('P / Esc  resume', cx, cy + 14);
+        ctx.fillText('R  restart', cx, cy + 38);
+        ctx.fillText('Q  main menu', cx, cy + 62);
+      }
     } else if (v.phase === 'over') {
       const g = v.game!;
       scrim();
@@ -840,8 +994,12 @@ export class Renderer {
       }
       ctx.fillStyle = '#e2e8f0';
       ctx.font = `700 15px ${FONT}`;
-      ctx.fillText('R / Enter  play again', cx, cy + 86);
-      ctx.fillText('Q  main menu', cx, cy + 108);
+      if (v.touch) {
+        ctx.fillText('Tap Restart to play again', cx, cy + 86);
+      } else {
+        ctx.fillText('R / Enter  play again', cx, cy + 86);
+        ctx.fillText('Q  main menu', cx, cy + 108);
+      }
     }
     ctx.textBaseline = 'alphabetic';
   }

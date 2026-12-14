@@ -18,6 +18,11 @@ npm run dev      # http://127.0.0.1:5173 (single player and 1v1)
 
 To try it alone, open the game in two browser windows.
 
+**Phones and tablets** get on-screen buttons for moving, rotating, soft drop, hard drop and
+hold. Held upright, the phone shows one large board, with the opponent's board small beside
+it in 1v1. To open the game on a phone on the same Wi-Fi, run `npm run host` and visit
+`http://<this PC's IP>:5173`.
+
 **Chat** sits under the opponent's board and works once both players are in the room, before,
 during and after a round. Click the box or press **T** (or **Enter** during a round);
 **Enter** sends and **Esc** closes it. Your pieces keep falling while you type. An incoming

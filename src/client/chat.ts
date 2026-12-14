@@ -25,12 +25,27 @@ export class ChatBox {
     this.root.addEventListener('pointerdown', () => {
       if (this.hasOpponent) this.onClick();
     });
+    // On an upright phone the box is one line until tapped (the style sheet reads `open`).
+    this.root.addEventListener('click', () => {
+      if (!this.root.classList.contains('open')) this.focus();
+    });
+    // Tapping the log while typing must not take the keyboard away.
+    this.root.addEventListener('mousedown', (e) => {
+      if (e.target !== this.input) e.preventDefault();
+    });
+    // Some phones keep the field focused when the tap lands on nothing focusable.
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.root.contains(e.target as Node)) this.input.blur();
+    });
     this.input.addEventListener('keydown', (e) => this.key(e));
     this.input.addEventListener('focus', () => {
       this.onFocus();
       this.updateHint();
     });
-    this.input.addEventListener('blur', () => this.updateHint());
+    this.input.addEventListener('blur', () => {
+      this.root.classList.remove('open');
+      this.updateHint();
+    });
     // The box resizes with the window; keep the newest message in view.
     new ResizeObserver(() => this.scrollToEnd()).observe(this.log);
     this.updateHint();
@@ -72,7 +87,9 @@ export class ChatBox {
   }
 
   focus(): void {
-    if (!this.root.hidden && !this.input.disabled) this.input.focus();
+    if (this.root.hidden || this.input.disabled) return;
+    this.root.classList.add('open'); // shows the field, so that it can take focus
+    this.input.focus();
   }
 
   private key(e: KeyboardEvent): void {
@@ -107,11 +124,13 @@ export class ChatBox {
   }
 
   private updateHint(): void {
+    const touch = document.documentElement.classList.contains('touch');
     this.input.disabled = !this.hasOpponent;
+    this.root.dataset.ready = String(this.hasOpponent);
     this.input.placeholder = !this.hasOpponent
       ? 'Chat opens when an opponent joins'
       : document.activeElement === this.input
-        ? 'Enter to send · Esc to close'
-        : 'Chat: click or press T (or Enter during a round)';
+        ? touch ? 'Type, then press send' : 'Enter to send · Esc to close'
+        : touch ? 'Tap to chat' : 'Chat: click or press T (or Enter during a round)';
   }
 }

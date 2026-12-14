@@ -36,6 +36,23 @@ export class MusicPlayer {
     if (this.current) this.current.muted = m;
   }
 
+  private primed = new Set<Track>();
+
+  /** Phones only let a track play later if a tap started it first. Call this from one. */
+  prime(track: Track): void {
+    if (this.primed.has(track)) return;
+    this.primed.add(track);
+    const el = this.element(track);
+    el.muted = true;
+    el.play().then(() => {
+      if (this.current !== el) {
+        el.pause();
+        el.currentTime = 0;
+      }
+      el.muted = this._muted;
+    }).catch(() => this.primed.delete(track));
+  }
+
   /** Play a track from the beginning. */
   start(track: Track): void {
     this.stop();

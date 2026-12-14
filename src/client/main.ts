@@ -6,8 +6,9 @@ import { Input, type MetaAction } from './input';
 import { MusicPlayer } from './music';
 import { MatchSocket } from './net';
 import { playerName, roomCode, type ServerMessage } from '../engine/protocol';
-import { Renderer, type Phase } from './render';
+import { Renderer, type Layout, type Phase } from './render';
 import { loadSettings, saveSettings } from './settings';
+import { TouchPad, type PadMode } from './touch';
 import { SOUND_NAMES, SoundManager } from './sound';
 import { VersusMatch } from './versus';
 
@@ -51,6 +52,7 @@ const music = new MusicPlayer();
 const renderer = new Renderer(canvas);
 const fx = new Effects();
 const input = new Input(window);
+const pad = new TouchPad(input);
 
 let game: Game | null = null;
 let phase: Phase = 'menu';
@@ -212,6 +214,7 @@ function startGame(): void {
   closeSettings();
   sound.unlock();
   music.stop();
+  music.prime('single');
   game = new Game();
   game.softDropRate = settings.softDropRate;
   game.onEvent = onGameEvent;
@@ -280,10 +283,21 @@ chat.onClick = () => {
 chat.isRoundLive = () => match?.stage === 'countdown' || match?.stage === 'playing';
 chat.onFocus = () => input.reset();
 
-function setLayout(versus: boolean): void {
-  const { width, height } = renderer.setLayout(versus);
+const upright = matchMedia('(orientation: portrait)');
+let layout: Layout = 'wide-single';
+
+/** Match the canvas and page to the screen: what is being shown, and on an upright phone or not. */
+function syncLayout(): void {
+  const versus = phase === 'room' || phase === 'versus';
+  const inGame = versus || (phase !== 'menu' && phase !== 'lobby');
+  const shape = pad.active && upright.matches && inGame ? 'tall' : 'wide';
+  const next: Layout = `${shape}-${versus ? 'versus' : 'single'}`;
+  if (next === layout) return;
+  layout = next;
+  const { width, height } = renderer.setLayout(layout);
   stage.style.setProperty('--vw', String(width));
   stage.style.setProperty('--vh', String(height));
+  stage.dataset.layout = layout;
 }
 
 /** Show the join form: before finding a match, or after a join or connection error. */
@@ -295,7 +309,6 @@ function showLobby(message: string): void {
   music.stop();
   fx.reset();
   chat.reset();
-  setLayout(false);
   menu.hidden = true;
   matchControls.hidden = true;
   lobby.hidden = false;
@@ -314,7 +327,6 @@ function showRoom(room: string): void {
   names.opponent = '';
   chat.setNames(names.you, '');
   chat.show();
-  setLayout(true);
   lobby.hidden = true;
   matchControls.hidden = false;
   matchControls.dataset.waiting = '';
@@ -328,7 +340,6 @@ function leaveVersus(): void {
   socket.close();
   match = null;
   chat.reset();
-  setLayout(false);
   lobby.hidden = true;
   matchControls.hidden = true;
   showMenu();
@@ -339,6 +350,7 @@ function pressStart(): void {
   if (matchControls.hidden || matchStartBtn.disabled) return;
   matchStartBtn.disabled = true;
   sound.play('decide');
+  music.prime('versus');
   socket.send({ t: 'ready' });
 }
 
@@ -371,7 +383,6 @@ function startMatch(msg: Extract<ServerMessage, { t: 'start' }>): void {
   matchControls.hidden = true;
   (document.activeElement as HTMLElement | null)?.blur();
   chat.show();
-  setLayout(true);
   match = new VersusMatch(
     msg,
     { sound, music, fx, input, send: (out) => socket.send(out), softDropRate: settings.softDropRate },
@@ -496,6 +507,8 @@ startBtn.addEventListener('click', () => {
   startGame();
 });
 window.addEventListener('pointerdown', () => sound.unlock());
+// Phones count a touch as permission for sound only once the finger lifts.
+window.addEventListener('pointerup', () => sound.unlock());
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && phase === 'playing') togglePause();
 });
@@ -546,7 +559,13 @@ function step(now: number): void {
 function frame(): void {
   const now = performance.now();
   step(now);
-  renderer.draw({ game, fx, phase, now, note, versus: match, names });
+  syncLayout();
+  renderer.draw({ game, fx, phase, now, note, versus: match, names, touch: pad.active });
+  const mode: PadMode = phase === 'versus'
+    ? match && match.stage !== 'ended' ? 'versus' : 'off'
+    : phase === 'ready' || phase === 'go' || phase === 'playing' || phase === 'paused' || phase === 'over'
+      ? 'single' : 'off';
+  pad.update(mode, phase === 'paused', phase === 'over', layout === 'tall-single');
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

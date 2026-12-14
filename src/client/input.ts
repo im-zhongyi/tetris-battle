@@ -70,6 +70,11 @@ export class Input {
     if (!action) return;
     e.preventDefault();
     if (e.repeat) return;
+    this.press(action);
+  }
+
+  /** A key or on-screen button going down. */
+  press(action: string): void {
     switch (action) {
       case 'pause': case 'restart': case 'mute': case 'debugGarbage': case 'confirm': case 'menu': case 'chat':
         this.onMeta(action);
@@ -89,7 +94,11 @@ export class Input {
 
   private up(e: KeyboardEvent): void {
     const action = CODE_TO_ACTION[e.code];
-    if (!action) return;
+    if (action) this.release(action);
+  }
+
+  /** The key or button for `action` coming up. */
+  release(action: string): void {
     this.held.delete(action);
     if (action === 'left' || action === 'right') {
       // Fall back to the other direction if it is still held; its DAS stays charged.

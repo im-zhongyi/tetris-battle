@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Tetris Battle</title>
     <style>
       :root { color-scheme: dark; }
@@ -200,6 +200,160 @@
       #settings-note { margin: 0; color: #fde68a; }
       #settings-note:empty { display: none; }
       #settings-close { font-size: inherit; padding: calc(8 * var(--px)); border-radius: calc(8 * var(--px)); }
+
+      /* ---------------------------------------------------------- touch devices */
+      #pad { display: none; }
+      html.touch body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        height: 100dvh;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+        touch-action: manipulation;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+      }
+      /* The height is worked out from the width rather than left to aspect-ratio: Safari on
+         iPhone stretched the stage to the whole screen, pushing the pad and chat off it. */
+      html.touch #stage {
+        --safe: calc(env(safe-area-inset-top) + env(safe-area-inset-bottom));
+        --stage-w: min(100vw, calc((100dvh - var(--safe) - 260px) * var(--vw) / var(--vh)));
+        z-index: 2;
+        flex: none;
+        margin-top: 46px;
+        width: var(--stage-w);
+        height: calc(var(--stage-w) * var(--vh) / var(--vw));
+        aspect-ratio: auto;
+      }
+      /* The pad is above the stage, except while the settings panel needs to reach over it. */
+      html.touch #stage:has(#settings-panel:not([hidden])) { z-index: 4; }
+      /* Out of the flow, so the canvas's own pixel size cannot stretch anything. */
+      html.touch canvas { position: absolute; inset: 0; object-fit: contain; }
+      /* Menu and join screens use the whole display. */
+      html.touch #stage:has(#menu:not([hidden])), html.touch #stage:has(#lobby:not([hidden])) {
+        margin-top: 0;
+        width: 100vw;
+        height: calc(100dvh - var(--safe));
+      }
+      html.touch #menu, html.touch #lobby { gap: 3.5vmin; padding: 60px 4vmin 4vmin; overflow-y: auto; }
+      /* Top-aligned, so the on-screen keyboard does not cover the fields. */
+      html.touch #lobby { justify-content: flex-start; }
+      html.touch h1 { font-size: 10vmin; }
+      html.touch .sub { margin: -2vmin 0 0; font-size: 3.2vmin; }
+      html.touch .buttons, html.touch #join-form { width: min(78vmin, 420px); gap: 3vmin; }
+      html.touch button { font-size: max(15px, 4.2vmin); padding: max(10px, 3vmin); border-radius: 10px; }
+      html.touch #join-form input { font-size: max(16px, 4vmin); padding: max(10px, 2.6vmin); border-radius: 10px; }
+      html.touch #status { max-width: 90vw; font-size: max(14px, 3.6vmin); }
+      html.touch .controls { display: none; }
+      html.touch .best { font-size: max(14px, 3.6vmin); }
+
+      html.touch #settings-btn { top: -42px; left: 6px; width: 38px; height: 38px; padding: 7px; }
+      html.touch #stage:has(#menu:not([hidden])) #settings-btn,
+      html.touch #stage:has(#lobby:not([hidden])) #settings-btn { top: 6px; }
+      html.touch #settings-panel {
+        top: 0;
+        left: 6px;
+        width: min(88vw, 320px);
+        max-height: calc(100dvh - 60px);
+        overflow-y: auto;
+        gap: 12px;
+        padding: 14px;
+        font-size: 15px;
+        z-index: 5;
+      }
+      html.touch #stage:has(#menu:not([hidden])) #settings-panel,
+      html.touch #stage:has(#lobby:not([hidden])) #settings-panel { top: 50px; }
+      html.touch #settings-panel input[type="range"] { height: 30px; }
+
+      html.touch #match-controls { left: 15%; width: 70%; top: 56%; gap: 8px; }
+      html.touch #match-controls[data-waiting] { top: 30%; }
+      html.touch #match-controls button { font-size: 15px; padding: 9px; }
+      html.touch #match-status { font-size: 13px; }
+      /* Chat moves below the boards, where it is large enough to read. */
+      html.touch #chat { left: 2%; width: 96%; top: calc(100% + 4px); bottom: auto; height: 84px; padding: 5px; font-size: 13px; }
+      html.touch #chat input { font-size: 16px; padding: 4px 8px; -webkit-user-select: text; user-select: text; }
+
+      html.touch #pad:not([hidden]) {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px 14px;
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: env(safe-area-inset-bottom);
+        z-index: 3;
+        width: min(100vw, 480px);
+        margin: 0 auto;
+        padding: 8px 10px;
+        touch-action: none;
+      }
+      #pad-meta { grid-column: 1 / -1; display: flex; justify-content: center; gap: 10px; }
+      #pad-meta[hidden], #pad-meta [hidden] { display: none; }
+      .pad-side { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .pad-side .wide { grid-column: 1 / -1; }
+      html.touch #pad button { min-height: 56px; padding: 0; font-size: 24px; box-shadow: none; touch-action: none; }
+      html.touch #pad button.small { font-size: 14px; }
+      html.touch #pad-meta button { min-height: 32px; padding: 0 16px; font-size: 14px; background: #272d52; }
+      html.touch #pad button.down { filter: brightness(1.5); transform: translateY(1px); }
+
+      /* Upright phone, in a game: the canvas has its own phone arrangement (see render.ts).
+         --below is the room kept under it for the pad and, in 1v1, the chat line. */
+      #top-pause { display: none; }
+      html.touch #stage[data-layout^='tall'] {
+        /* The pad is 136px; Resume, Restart and Quit may overlap the board while paused. */
+        --below: 144px;
+        --stage-w: min(100vw, calc((100dvh - var(--safe) - var(--below)) * var(--vw) / var(--vh)));
+        margin-top: 0;
+      }
+      /* ...plus the chat line. */
+      html.touch #stage[data-layout='tall-versus'] { --below: 186px; }
+      html.touch #stage[data-layout^='tall'] #settings-btn { top: 6px; left: 6px; }
+      html.touch #stage[data-layout^='tall'] #settings-panel { top: 50px; max-height: calc(100dvh - 64px); }
+      html.touch #stage[data-layout='tall-single'] #top-pause:not([hidden]) {
+        display: block;
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 38px;
+        height: 38px;
+        padding: 0;
+        font-size: 13px;
+        background: #272d52;
+        box-shadow: none;
+      }
+      html.touch #stage[data-layout='tall-versus'] #match-controls { left: 21%; width: 58%; top: 56%; }
+      html.touch #stage[data-layout='tall-versus'] #match-controls[data-waiting] { top: 36%; }
+      html.touch #stage[data-layout='tall-versus'] #match-status { background: rgba(3, 5, 16, 0.75); border-radius: 6px; padding: 2px 4px; }
+
+      html.touch #stage[data-layout='tall-versus'] #chat { top: calc(100% + 2px); height: 40px; padding: 3px 8px; }
+      /* Closed: just the newest line, and a tap opens it. */
+      html.touch #stage[data-layout='tall-versus'] #chat:not(.open) { flex-direction: row; align-items: center; gap: 8px; }
+      html.touch #stage[data-layout='tall-versus'] #chat:not(.open) #chat-log {
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      html.touch #stage[data-layout='tall-versus'] #chat:not(.open) #chat-log > :not(:last-child),
+      html.touch #stage[data-layout='tall-versus'] #chat:not(.open) input { display: none; }
+      html.touch #stage[data-layout='tall-versus'] #chat:not(.open) .chat-line { overflow: hidden; text-overflow: ellipsis; }
+      html.touch #stage[data-layout='tall-versus'] #chat:not(.open)::after { content: 'Tap to chat'; margin-left: auto; flex: none; color: #94a3b8; }
+      html.touch #stage[data-layout='tall-versus'] #chat:not(.open)[data-ready='false']::after { content: ''; }
+      /* Open: near the top, clear of the on-screen keyboard. */
+      html.touch #stage[data-layout='tall-versus'] #chat.open { top: 50px; height: 210px; padding: 8px; z-index: 6; }
+
+      /* Phone held sideways: the pad goes to the two edges instead of underneath. */
+      @media (orientation: landscape) {
+        html.touch #stage { --stage-w: min(calc(100vw - 300px), calc((100dvh - var(--safe) - 46px) * var(--vw) / var(--vh))); }
+        html.touch #stage:has(#chat:not([hidden])) { --stage-w: min(calc(100vw - 300px), calc((100dvh - var(--safe) - 140px) * var(--vw) / var(--vh))); }
+        html.touch #pad:not([hidden]) { display: contents; }
+        html.touch .pad-side { position: fixed; bottom: 8px; width: 142px; }
+        html.touch #pad-left { left: max(6px, env(safe-area-inset-left)); }
+        html.touch #pad-right { right: max(6px, env(safe-area-inset-right)); }
+        html.touch #pad:not([hidden]) #pad-meta { position: fixed; top: 6px; right: 6px; }
+        html.touch #pad:not([hidden]) #pad-meta[hidden] { display: none; }
+      }
     </style>
   </head>
   <body>
@@ -247,8 +401,10 @@
       </div>
       <div id="chat" hidden>
         <div id="chat-log" role="log" aria-label="Chat messages"></div>
-        <input id="chat-input" type="text" maxlength="120" autocomplete="off" aria-label="Chat message" />
+        <input id="chat-input" type="text" maxlength="120" autocomplete="off" enterkeyhint="send" aria-label="Chat message" />
       </div>
+      <!-- Upright phones, single player. -->
+      <button id="top-pause" type="button" data-meta="pause" aria-label="Pause" hidden>❚❚</button>
       <button id="settings-btn" type="button" aria-label="Settings" title="Settings" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="6" />
@@ -287,6 +443,25 @@
         </div>
         <p id="settings-note"></p>
         <button id="settings-close" class="secondary" type="button">Close</button>
+      </div>
+    </div>
+    <!-- Touch devices only. -->
+    <div id="pad" hidden>
+      <div id="pad-meta">
+        <button id="pad-pause" type="button" data-meta="pause">Pause</button>
+        <button type="button" data-meta="restart">Restart</button>
+        <button id="pad-quit" type="button" data-meta="menu">Quit</button>
+      </div>
+      <div class="pad-side" id="pad-left">
+        <button type="button" data-action="left" aria-label="Move left">◀</button>
+        <button type="button" data-action="right" aria-label="Move right">▶</button>
+        <button type="button" data-action="down" class="wide" aria-label="Soft drop">▼</button>
+      </div>
+      <div class="pad-side" id="pad-right">
+        <button type="button" data-action="ccw" aria-label="Rotate left">↺</button>
+        <button type="button" data-action="cw" aria-label="Rotate right">↻</button>
+        <button type="button" data-action="hold" class="small">HOLD</button>
+        <button type="button" data-action="hard" class="small">DROP</button>
       </div>
     </div>
     <script type="module" src="/src/client/main.ts"></script>
